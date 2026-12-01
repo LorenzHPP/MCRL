@@ -7,6 +7,8 @@ MCRL startet mit einem PPO-Agenten in einer eigenen lokalen Minecraft-Java-Welt.
 
 Technische Entscheidungen und Prüfergebnisse stehen im [Entwicklungsprotokoll](docs/development.md). Spielwelten, Laufzeiten, private Konfiguration und Trainingsartefakte liegen außerhalb der Versionsverwaltung.
 
+Die [Live-Abnahme im echten Minecraft-Client](docs/iceboat-validation.md) ist bestanden. Sie enthält die gemessene Wirkung aller neun Aktionen sowie den Vergleich einer ununterbrochenen Fahrt mit einer Fahrt mit Trainerpause.
+
 ### Minecraft unter Windows starten
 
 Ein JDK 21 installieren oder entpacken und in PowerShell `$env:JAVA_HOME` auf dessen Hauptverzeichnis setzen. Im Projektordner zunächst `.\gradlew.bat build`, danach `.\gradlew.bat runClient` ausführen. Der Wrapper lädt Gradle 8.13. Fabric Loom bezieht Minecraft Java 1.21.1. Beim ersten Start gegebenenfalls den Minecraft-Barrierefreiheitsdialog bestätigen. Im Titelbildschirm öffnet der Entwicklungsclient seine eigene flache Welt `MCRL-Iceboat-v1` unter `run/saves`. Die Brücke lauscht auf `127.0.0.1:47181`.

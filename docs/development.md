@@ -25,3 +25,5 @@ Der Client setzt vier Vanilla-Tasten vor dem nächsten Spieltick. Erst nach dem 
 Auf Basis von `d904886` bestanden sechs isolierte Python-Testfälle mit `python -m pytest -q -p no:cacheprovider` in 1,26 s auf dem Ryzen-5-5600X-PC. Sie prüfen Drehinvarianz in beiden Modi, Wertebereiche, Rückwärtsfahrten, Torreihenfolge, Verlassen der Strecke, Kollisionsbeginn und Zeitbewertung. Diese Tests verwenden synthetische Zustände. Für reale Fahrdaten ist eine separate Abnahme implementiert.
 
 Beim ersten Start des Entwicklungsclients meldete Loom beim Herunterladen der Ressourcen eine `AccessDeniedException` auf einer temporären Asset-Sperrdatei. Die Wiederherstellung vergleicht die lokalen Ressourcen mit dem offiziellen Assetindex und bezieht fehlende Objekte unter ihrem Inhalts-Hash.
+
+Alle 3.890 eindeutigen Asset-Objekte wurden verifiziert. 3.786 lagen im Loom-Cache, 104 wurden aus vorhandenen lokalen Spielressourcen übernommen. Der anschließende Start mit `runClient -x downloadAssets` öffnete die Einzelspielerwelt. Die [Abnahme auf der Geraden](iceboat-validation.md) bestand einschließlich des Verzögerungstests. Der PPO-Pilot verwendet denselben Implementierungsstand.

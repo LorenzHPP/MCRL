@@ -221,3 +221,34 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# Local Minecraft clients, saves, libraries and JVM tools
+.tools/
+.gradle/
+run/
+saves/
+.minecraft/
+logs/
+crash-reports/
+mods/
+*.mca
+*.dat_old
+*.hprof
+
+# Experiment outputs and machine-local configuration
+runs/
+artifacts/
+*.pt
+*.pth
+*.onnx
+*.safetensors
+*.zip
+*.jar
+!gradle/wrapper/gradle-wrapper.jar
+.env.*
+!.env.example
+*.pem
+*.pfx
+*.key
+launcher_accounts.json
+local.properties

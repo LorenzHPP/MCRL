@@ -1,0 +1,7 @@
+{
+  "required": true,
+  "package": "io.github.lorenzhpp.mcrl.mixin",
+  "compatibilityLevel": "JAVA_21",
+  "client": ["ClientTicks", "ServerTicks"],
+  "injectors": {"defaultRequire": 1}
+}

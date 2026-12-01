@@ -13,3 +13,9 @@ Ausgangspunkt ist der MIT-lizenzierte GitHub-Commit `1fc2f68`. Der Mod läuft in
 | [Stable-Baselines3](https://github.com/DLR-RM/stable-baselines3) | PPO mit diskreten Aktionen. DQN kann denselben Aktionsraum verwenden. SB3-SAC braucht ein separates kontinuierliches Interface. |
 
 Die NVIDIA-Abfrage ergab eine RTX 4060 mit 8.188 MiB. Das System-Python ist 3.10.3. Das Standard-Java im Suchpfad ist Java 8. Der Build benötigt ein JDK 21. Hier wurden noch keine Fahrzeiten oder Trainingsergebnisse gemessen.
+
+## Fabric-Build und TCP
+
+Auf Basis von `02d0006` baute `gradlew.bat build` den Mod mit Corretto 21.0.13, Gradle 8.13, Loom 1.10.5, Fabric Loader 0.16.14 und Yarn 1.21.1+build.3 in 42 s. Der SHA-256 des Wrapper-JAR stimmt mit Gradles Veröffentlichung überein. Es gab in diesem Build noch keine Java-Testklassen. Die Shell durfte unter Dokumente keinen Laufzeitordner anlegen. Ein temporäres Bauverzeichnis mit identischen Projektquellen, eigenem Spielverzeichnis und Cache ermöglichte den Build.
+
+Der Client setzt vier Vanilla-Tasten vor dem nächsten Spieltick. Erst nach dem Clienttick erhält der integrierte Server die Freigabe für seinen Tick. Ein weiterer Clienttick wartet auf die Bestätigung. Rendern und Abfragen bleiben während einer Trainerpause aktiv. Der Transport verwendet längenpräfixiertes UTF-8-JSON, eine Sitzung pro Verbindung und monoton steigende Anfrage-IDs. Ein identisches direkt wiederholtes Paket erhält die vorherige Antwort. Nach Verbindungsabbruch beginnt der nächste Versuch mit RESET.

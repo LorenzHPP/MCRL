@@ -1,0 +1,270 @@
+package io.github.lorenzhpp.mcrl;
+
+import com.google.gson.*;
+import java.nio.file.Files;
+import java.util.*;
+import java.util.concurrent.*;
+import net.fabricmc.api.ClientModInitializer;
+import net.minecraft.client.MinecraftClient;
+import net.minecraft.client.gui.screen.TitleScreen;
+import net.minecraft.entity.vehicle.BoatEntity;
+import net.minecraft.registry.RegistryKeys;
+import net.minecraft.resource.DataConfiguration;
+import net.minecraft.server.integrated.IntegratedServer;
+import net.minecraft.util.WorldSavePath;
+import net.minecraft.util.hit.HitResult;
+import net.minecraft.util.math.Vec3d;
+import net.minecraft.world.*;
+import net.minecraft.world.gen.*;
+import net.minecraft.world.level.LevelInfo;
+
+public final class Mcrl implements ClientModInitializer {
+    static final String WORLD = "MCRL-Iceboat-v1";
+    private static final boolean ENABLED = Boolean.getBoolean("mcrl.enabled");
+    private static boolean booted, locked, serverRunning, clientRunning;
+    private static IntegratedServer owner;
+    private static int clientTicks, serverTicks, target, action, stepStart, stableTicks;
+    private static long episode, serverTime;
+    private static Course course;
+    private static final Set<String> built = new HashSet<>();
+    private static UUID mounted;
+    private static CompletableFuture<UUID> spawn;
+    private static Bridge.Request pending;
+    private static JsonArray frames = new JsonArray();
+    private static String end = "";
+    private static long deadline;
+    private static int limit;
+    private static final double RANGE = 32;
+
+    @Override public void onInitializeClient() {
+        if (ENABLED) Bridge.listen(Integer.getInteger("mcrl.port", 47181));
+    }
+
+    private static void launch(MinecraftClient mc) {
+        booted = true;
+        mc.options.pauseOnLostFocus = false;
+        var loader = mc.createIntegratedServerLoader();
+        if (Files.exists(mc.runDirectory.toPath().resolve("saves").resolve(WORLD).resolve("level.dat"))) {
+            loader.start(WORLD, () -> mc.setScreen(new TitleScreen()));
+            return;
+        }
+        var info = new LevelInfo(WORLD, GameMode.CREATIVE, false, Difficulty.PEACEFUL, false,
+                new GameRules(), DataConfiguration.SAFE_MODE);
+        loader.createAndStart(WORLD, info, new GeneratorOptions(47181L, false, false),
+                registries -> registries.get(RegistryKeys.WORLD_PRESET).getOrThrow(WorldPresets.FLAT)
+                        .createDimensionsRegistryHolder(), mc.currentScreen);
+    }
+
+    private static boolean ready(MinecraftClient mc) {
+        var server = mc.getServer();
+        return server != null && !server.isRemote() && mc.player != null && mc.world != null &&
+                server.getSavePath(WorldSavePath.ROOT).toAbsolutePath().normalize().getFileName().toString().equals(WORLD);
+    }
+
+    // Poll on the render thread even while the world is frozen. Never wait here for the server.
+    public static void pump(MinecraftClient mc) {
+        if (!ENABLED) return;
+        if (!booted && mc.currentScreen instanceof TitleScreen && mc.getOverlay() == null) launch(mc);
+        synchronized (Mcrl.class) {
+            try {
+                if (pending != null) {
+                    if (!ready(mc) || System.nanoTime() > deadline) throw new IllegalStateException("World unavailable or tick deadline exceeded");
+                    if (spawn != null) finishReset(mc);
+                    else if (serverTicks == target && clientTicks == target && !serverRunning && !clientRunning) {
+                        var reply = state(mc);
+                        reply.addProperty("start", stepStart);
+                        reply.add("frames", frames);
+                        complete(reply);
+                    }
+                }
+                if (pending == null) {
+                    var job = Bridge.inbox.poll();
+                    if (job != null) handle(mc, job);
+                }
+            } catch (Exception ex) {
+                if (pending != null) complete(Bridge.error(ex.toString()));
+                release(mc);
+            }
+        }
+    }
+
+    private static void handle(MinecraftClient mc, Bridge.Request job) {
+        var body = job.body();
+        String op = body.get("op").getAsString();
+        try {
+            switch (op) {
+                case "_DISCONNECT" -> { release(mc); return; }
+                case "HEALTH_CHECK" -> {
+                    var result = new JsonObject();
+                    result.addProperty("ready", ready(mc));
+                    job.response().complete(result);
+                    return;
+                }
+                case "RESET" -> {
+                    if (!ready(mc)) throw new IllegalStateException("Open the local MCRL world first");
+                    var next = Course.named(body.get("track").getAsString());
+                    int maxTicks = body.get("limit").getAsInt();
+                    if (maxTicks < 1 || maxTicks > 10000) throw new IllegalArgumentException("Invalid tick limit");
+                    long seed = body.get("seed").getAsLong();
+                    release(mc);
+                    owner = mc.getServer();
+                    var server = owner;
+                    var playerId = mc.player.getUuid();
+                    course = next;
+                    limit = maxTicks;
+                    episode++;
+                    stableTicks = 0;
+                    clientTicks = serverTicks = target = 0;
+                    end = "";
+                    pending = job;
+                    deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(45);
+                    spawn = CompletableFuture.supplyAsync(() -> {
+                        var world = server.getOverworld();
+                        if (!built.contains(next.name())) {
+                            next.build(world);
+                            built.add(next.name());
+                        }
+                        return next.reset(world, Objects.requireNonNull(server.getPlayerManager().getPlayer(playerId)), seed);
+                    }, server);
+                    return;
+                }
+            }
+            if (!locked || body.get("episode").getAsLong() != episode || !ready(mc))
+                throw new IllegalStateException("Reset required or stale episode");
+            switch (op) {
+                case "OBSERVE", "GET_STATS" -> job.response().complete(state(mc));
+                case "SET_ACTION" -> {
+                    action = readAction(body);
+                    job.response().complete(state(mc));
+                }
+                case "STEP" -> {
+                    if (!end.isEmpty()) throw new IllegalStateException("Episode ended");
+                    int ticks = body.has("ticks") ? body.get("ticks").getAsInt() : 2;
+                    if (ticks < 1 || ticks > 32) throw new IllegalArgumentException("ticks must be 1..32");
+                    if (body.has("action")) action = readAction(body);
+                    stepStart = clientTicks;
+                    target = Math.min(limit, clientTicks + ticks);
+                    frames = new JsonArray();
+                    pending = job;
+                    deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(15);
+                }
+                default -> throw new IllegalArgumentException("Unknown operation");
+            }
+        } catch (Exception ex) {
+            job.response().complete(Bridge.error(ex.toString()));
+        }
+    }
+
+    private static int readAction(JsonObject body) {
+        int value = body.get("action").getAsInt();
+        if (value < 0 || value > 8) throw new IllegalArgumentException("action must be 0..8");
+        return value;
+    }
+
+    private static void finishReset(MinecraftClient mc) {
+        if (!spawn.isDone()) return;
+        UUID expected = spawn.join();
+        if (!(mc.player.getVehicle() instanceof BoatEntity boat) || !boat.getUuid().equals(expected) ||
+                stableTicks < 4 || serverRunning || clientRunning) return;
+        mounted = expected;
+        locked = true;
+        spawn = null;
+        complete(state(mc));
+    }
+
+    private static void release(MinecraftClient mc) {
+        if (owner != null) keys(mc, 0);
+        locked = false;
+        spawn = null;
+        mounted = null;
+        owner = null;
+        action = 0;
+    }
+    private static void complete(JsonObject result) {
+        pending.response().complete(result);
+        pending = null;
+    }
+    private static void keys(MinecraftClient mc, int value) {
+        mc.options.forwardKey.setPressed(value == 1 || value == 5 || value == 6);
+        mc.options.leftKey.setPressed(value == 2 || value == 5 || value == 7);
+        mc.options.rightKey.setPressed(value == 3 || value == 6 || value == 8);
+        mc.options.backKey.setPressed(value == 4 || value == 7 || value == 8);
+    }
+
+    public static synchronized boolean beforeClient(MinecraftClient mc) {
+        if (owner == null) return true;
+        if (locked && (clientTicks >= target || clientTicks != serverTicks)) return false;
+        keys(mc, locked ? action : 0);
+        clientRunning = true;
+        return true;
+    }
+
+    public static synchronized void afterClient(MinecraftClient mc) {
+        if (!clientRunning) return;
+        clientRunning = false;
+        if (owner == null || mc.player == null) return;
+        if (!(mc.player.getVehicle() instanceof BoatEntity boat)) return;
+        if (!locked) {
+            if (spawn != null && spawn.isDone() && !spawn.isCompletedExceptionally() &&
+                    boat.getUuid().equals(spawn.getNow(null)) && boat.isOnGround() &&
+                    boat.getVelocity().horizontalLengthSquared() < 1e-12) stableTicks++;
+            else stableTicks = 0;
+            return;
+        }
+        clientTicks++;
+        frames.add(sample(mc, boat));
+        if (!course.valid(boat.getX(),boat.getY(),boat.getZ())) end = "off_track";
+        else if (course.along(boat.getX(), boat.getZ()) >= course.length()) end = "finish";
+        else if (clientTicks >= limit) end = "timeout";
+        if (!end.isEmpty()) target = clientTicks;
+    }
+
+    public static synchronized boolean beforeServer(IntegratedServer server) {
+        if (server != owner) return true;
+        if (locked && serverTicks >= clientTicks) return false;
+        serverRunning = true;
+        return true;
+    }
+    public static synchronized void afterServer(IntegratedServer server) {
+        if (server != owner || !serverRunning) return;
+        serverRunning = false;
+        serverTime = server.getOverworld().getTime();
+        if (locked) serverTicks++;
+    }
+
+    private static JsonObject state(MinecraftClient mc) {
+        var boat = (BoatEntity) mc.player.getVehicle();
+        if (boat == null || !boat.getUuid().equals(mounted)) throw new IllegalStateException("Boat lost");
+        var reply = new JsonObject();
+        reply.addProperty("episode", episode);
+        reply.addProperty("tick", clientTicks);
+        reply.addProperty("server_tick", serverTicks);
+        reply.addProperty("world_time", serverTime);
+        reply.addProperty("end", end);
+        reply.addProperty("length", course.length());
+        reply.add("sample", sample(mc, boat));
+        return reply;
+    }
+
+    private static JsonObject sample(MinecraftClient mc, BoatEntity boat) {
+        var s = new JsonObject();
+        var v = boat.getVelocity();
+        s.add("pos", Bridge.JSON.toJsonTree(new double[]{boat.getX(),boat.getY(),boat.getZ()}));
+        s.add("vel", Bridge.JSON.toJsonTree(new double[]{v.x,v.y,v.z}));
+        s.addProperty("yaw", boat.getYaw());
+        s.addProperty("collision", boat.horizontalCollision);
+        s.addProperty("along", course.along(boat.getX(), boat.getZ()));
+        s.addProperty("valid", course.valid(boat.getX(),boat.getY(),boat.getZ()));
+        var lidar = new JsonArray();
+        Vec3d from = boat.getPos().add(0,.35,0);
+        for (int angle = -90; angle <= 90; angle += 10) {
+            double theta = Math.toRadians(boat.getYaw() + angle);
+            var to = from.add(-Math.sin(theta) * RANGE, 0, Math.cos(theta) * RANGE);
+            var hit = mc.world.raycast(new RaycastContext(from,to,RaycastContext.ShapeType.COLLIDER,
+                    RaycastContext.FluidHandling.NONE,boat));
+            lidar.add(hit.getType() == HitResult.Type.MISS ? RANGE : hit.getPos().distanceTo(from));
+        }
+        s.add("lidar", lidar);
+        return s;
+    }
+}

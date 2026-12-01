@@ -1,0 +1,10 @@
+{
+  "schemaVersion": 1,
+  "id": "mcrl",
+  "version": "0.1.0",
+  "name": "MCRL Iceboat",
+  "environment": "client",
+  "entrypoints": {"client": ["io.github.lorenzhpp.mcrl.Mcrl"]},
+  "mixins": ["mcrl.mixins.json"],
+  "depends": {"fabricloader": ">=0.16.14", "minecraft": "1.21.1", "java": ">=21"}
+}

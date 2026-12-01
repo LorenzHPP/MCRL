@@ -57,7 +57,9 @@ class Metrics(BaseCallback):
         for key, value in info["reward_parts"].items():
             self.parts[key] = self.parts.get(key, 0) + value
         if self.num_timesteps % 8 == 0 or info["outcome"]:
-            save_json(self.directory / "live.json", dict(info, decisions=self.num_timesteps))
+            fields = ("tick", "outcome", "reward_parts", "collisions", "pos", "speed", "lidar", "action")
+            snapshot = {key: info[key] for key in fields}
+            save_json(self.directory / "live.json", dict(snapshot, decisions=self.num_timesteps))
         if self.locals["dones"][0]:
             result = dict(step=self.num_timesteps, ticks=info["tick"], outcome=info["outcome"],
                           reward=self.parts, collisions=info["collisions"])

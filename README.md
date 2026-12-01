@@ -31,4 +31,6 @@ Der Trainer wiederholt die Live-Abnahme vor dem ersten Rollout. `--resume` lädt
 
 Im Laufordner stehen Manifest, Abnahmemessungen, TensorBoard-Protokolle, Episoden, erfolgreiche Fahrspuren, Modellpakete und die Evaluation je Agent. Bei fünf Validierungsversuchen pro Agent ist die Erfolgsquote eine Pilotmessung. `export.zip` ist mit `PPO.load` nutzbar. Es erwartet die Beobachtungsversion aus dem Manifest.
 
+Der Testlauf mit pytest enthält einen kurzen synthetischen Test für Speichern und Wiederaufnahme nach einem vollständigen PPO-Update. Die Minecraft-Abnahme wird separat mit laufendem Spiel ausgeführt.
+
 **Beobachtungsversion 1.** Der 17-dimensionale Telemetrievektor enthält Vorwärts-, Rechts- und Vertikalgeschwindigkeit, Gesamtgeschwindigkeit, drei Beschleunigungen, Gierrate, Wandkontakt und die letzten zwei Vier-Tasten-Eingaben. Skalierung je Tick mit 4 Blöcken für Geschwindigkeiten, 0,25 für Geschwindigkeitsänderungen und 30 Grad für Gierrate, anschließend Begrenzung auf [−1, 1]. LIDAR liefert zusätzlich 19 normierte Entfernungen von −90° bis +90° mit 32 Blöcken Reichweite. Zwischen zwei Trainerbeobachtungen werden alle Physikticks für Torüberquerungen und Kollisionen ausgewertet.

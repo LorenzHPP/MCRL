@@ -1,0 +1,12 @@
+{
+  "seed": 47181,
+  "track": "straight",
+  "validation_track": "validation",
+  "mode": "lidar",
+  "ticks": 2,
+  "episode_ticks": 240,
+  "decisions": 8192,
+  "rollout": 512,
+  "device": "cpu",
+  "reward": {"progress": 0.1, "checkpoint": 10.0, "finish": 100.0, "collision": -1.0, "off_track": -20.0, "time": -0.02}
+}

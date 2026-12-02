@@ -192,7 +192,7 @@ public final class Mcrl implements ClientModInitializer {
     private static void finishReset(MinecraftClient mc) {
         if (!spawn.isDone()) return;
         UUID expected = spawn.join();
-        if (stableTicks < (PARKOUR ? 12 : 4) || serverRunning || clientRunning) return;
+        if (stableTicks < 12 || serverRunning || clientRunning) return;
         if (PARKOUR) {
             if (!mc.player.getUuid().equals(expected) || !parkour.atStart(mc.player,resetSeed)) return;
             grounded = true;
@@ -285,7 +285,7 @@ public final class Mcrl implements ClientModInitializer {
     }
 
     private static JsonObject state(MinecraftClient mc) {
-        var boat = (BoatEntity) mc.player.getVehicle();
+        var boat = mc.player.getVehicle() instanceof BoatEntity vehicle ? vehicle : null;
         if (!PARKOUR && (boat == null || !boat.getUuid().equals(mounted))) throw new IllegalStateException("Boat lost");
         var reply = new JsonObject();
         reply.addProperty("episode", episode);
@@ -297,6 +297,13 @@ public final class Mcrl implements ClientModInitializer {
             if (clientTicks == 0) reply.add("geometry",parkour.geometry());
             reply.add("sample", parkour.sample(mc,action,spatial));
         } else {
+            if (clientTicks == 0) {
+                var geometry = Bridge.JSON.toJsonTree(course).getAsJsonObject();
+                geometry.addProperty("floor", Course.FLOOR);
+                geometry.addProperty("geometry_version", 1);
+                geometry.addProperty("world_seed", 47181);
+                reply.add("geometry",geometry);
+            }
             reply.addProperty("length", course.length());
             reply.add("sample", sample(mc, boat));
         }
@@ -309,6 +316,15 @@ public final class Mcrl implements ClientModInitializer {
         s.add("pos", Bridge.JSON.toJsonTree(new double[]{boat.getX(),boat.getY(),boat.getZ()}));
         s.add("vel", Bridge.JSON.toJsonTree(new double[]{v.x,v.y,v.z}));
         s.addProperty("yaw", boat.getYaw());
+        s.addProperty("pitch", boat.getPitch());
+        s.addProperty("ground", boat.isOnGround());
+        s.addProperty("sprint", mc.player.isSprinting());
+        s.addProperty("support", boat.isOnGround() ? 0 : -1);
+        s.addProperty("action", action);
+        var rider = mc.player;
+        var rv = rider.getVelocity();
+        s.add("rider", Bridge.JSON.toJsonTree(new double[]{rider.getX(),rider.getY(),rider.getZ(),
+                rider.getYaw(),rider.getPitch(),rv.x,rv.y,rv.z}));
         s.addProperty("collision", boat.horizontalCollision);
         s.addProperty("along", course.along(boat.getX(), boat.getZ()));
         s.addProperty("valid", course.valid(boat.getX(),boat.getY(),boat.getZ()));

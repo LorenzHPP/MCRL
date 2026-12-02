@@ -1,6 +1,7 @@
 """MCRL replay v1. One local SQLite archive per run, with independently verifiable tick blocks."""
 import hashlib
 import json
+import os
 import sqlite3
 import struct
 import zlib
@@ -45,6 +46,19 @@ def decode(blob, digest, width, count):
 class Recorder:
     def __init__(self, path):
         self.path = Path(path)
+        # A writer may recover open episodes only after the previous writer has exited.
+        self.lock = self.path.with_suffix(".writer.lock").open("a+b")
+        try:
+            if os.name == "nt":
+                import msvcrt
+                self.lock.seek(0)
+                msvcrt.locking(self.lock.fileno(),msvcrt.LK_NBLCK,1)
+            else:
+                import fcntl
+                fcntl.flock(self.lock,fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            self.lock.close()
+            raise RuntimeError(f"Replay archive already has a writer: {path}") from None
         self.db = sqlite3.connect(self.path)
         self.db.execute("PRAGMA journal_mode=WAL")
         self.db.executescript("""
@@ -67,7 +81,8 @@ class Recorder:
     def begin(self, header):
         self.end("interrupted")
         self.names = tuple(header["reward_names"])
-        self.layout = struct.Struct("<" + PREFIX + "d"*len(self.names))
+        self.rider = header.get("rider_pose",False)
+        self.layout = struct.Struct("<" + PREFIX + "d"*(len(self.names)+8*int(self.rider)))
         with self.db:
             cursor = self.db.execute("INSERT INTO episodes(version,header,outcome) VALUES(?,?,'open')",
                                      (VERSION, canonical(header)))
@@ -82,7 +97,8 @@ class Recorder:
         flags = int(frame["ground"]) | int(frame["sprint"]) << 1 | int(frame["collision"]) << 2
         self.rows.append(self.layout.pack(self.tick, decision, policy_step, frame["action"], flags,
                          frame["support"], events, *frame["pos"], frame["yaw"], frame["pitch"],
-                         *frame["vel"], *(parts.get(k, 0.) for k in self.names)))
+                         *frame["vel"], *(parts.get(k, 0.) for k in self.names),
+                         *(frame["rider"] if self.rider else ())))
         if len(self.rows) == BLOCK_TICKS:
             self.flush()
 
@@ -109,7 +125,9 @@ class Recorder:
         if self.episode is None:
             return
         self.flush()
-        self.flush()
+        if self.pending:
+            self.pending.result()
+            self.pending = None
         with self.db:
             if outcome == "finish":
                 header = json.loads(self.db.execute("SELECT header FROM episodes WHERE id=?", (self.episode,)).fetchone()[0])
@@ -126,6 +144,7 @@ class Recorder:
         finally:
             self.pool.shutdown()
             self.db.close()
+            self.lock.close()
 
 
 def read_episode(db, episode):
@@ -135,7 +154,8 @@ def read_episode(db, episode):
         raise ValueError(f"Unknown replay version {version}")
     header = json.loads(header)
     names = header["reward_names"]
-    layout = struct.Struct("<" + PREFIX + "d"*len(names))
+    rider = header.get("rider_pose",False)
+    layout = struct.Struct("<" + PREFIX + "d"*(len(names)+8*int(rider)))
     frames = []
     for first,count,digest,blob in db.execute(
             "SELECT first_tick,count,digest,data FROM blocks WHERE episode=? ORDER BY first_tick", (episode,)):
@@ -149,6 +169,8 @@ def read_episode(db, episode):
                                ground=bool(flags&1),sprint=bool(flags&2),collision=bool(flags&4),
                                support=support,events=events,pos=values[:3],yaw=values[3],pitch=values[4],
                                vel=values[5:8],parts=dict(zip(names,values[8:]))))
+            if rider:
+                frames[-1]["rider"] = values[-8:]
     if len(frames) != total or abs(sum(sum(f["parts"].values()) for f in frames)-reward) > 1e-8:
         raise ValueError("Episode totals disagree with archive")
     return header, outcome, frames

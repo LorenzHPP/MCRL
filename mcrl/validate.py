@@ -48,7 +48,10 @@ def validate(port):
             else:
                 drift = float(np.max(np.abs(np.asarray(trace) - reference)))
                 measurements["max_trace_difference"] = drift
-                verify(drift < 1e-5, f"Trajectory diverged after delay: {drift}")
+                differences = np.abs(np.asarray(trace)-reference)
+                worst = np.unravel_index(differences.argmax(),differences.shape)
+                verify(drift < 1e-5, f"Trajectory diverged after delay: {drift} at tick {worst[0]+1}, "
+                       f"component {worst[1]} ({trace[worst[0]]} versus {reference[worst[0]]})")
         effects = {}
         for action in range(9):
             state = reset()

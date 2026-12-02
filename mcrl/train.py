@@ -16,6 +16,7 @@ from stable_baselines3.common.callbacks import BaseCallback
 from .env import DEFAULT, IceboatEnv, config
 from .iceboat import OBS_VERSION
 from .validate import validate
+from .replay import Recorder
 
 
 def save_json(path, data):
@@ -33,6 +34,11 @@ class CheckpointPPO(PPO):
     """Persist only after SB3 finishes the optimizer update for an entire rollout."""
     def train(self):
         super().train()
+        env = self.env.envs[0].unwrapped
+        if isinstance(env, IceboatEnv):
+            env.policy_step = self.num_timesteps
+            self.mcrl = dict(config=env.settings,obs_version=OBS_VERSION,action_version=1,
+                             policy_step=self.num_timesteps,stage=0,model=env.model)
         directory = Path(self.tensorboard_log).parent / "checkpoints"
         directory.mkdir(exist_ok=True)
         target = directory / f"ppo-{self.num_timesteps:08d}.zip"
@@ -70,8 +76,10 @@ class Metrics(BaseCallback):
         return True
 
 
-def evaluate(model, settings, port, name, directory, count=5):
-    env = IceboatEnv(settings, port=port, track=settings["validation_track"])
+def evaluate(model, settings, port, name, directory, count=5, recorder=None):
+    env = IceboatEnv(settings, port=port, track=settings["validation_track"],recorder=recorder)
+    env.model = name
+    env.policy_step = getattr(model,"num_timesteps",0)
     rows = []
     try:
         for i in range(count):
@@ -109,6 +117,9 @@ def evaluate(model, settings, port, name, directory, count=5):
 
 
 def run(settings, directory, port, resume):
+    if settings.get("discipline") == "parkour":
+        from .parkour_train import run as parkour_run
+        return parkour_run(settings,directory,port,resume)
     directory.mkdir(parents=True, exist_ok=resume)
     manifest_path = directory / "manifest.json"
     torch.set_num_threads(2)
@@ -122,7 +133,9 @@ def run(settings, directory, port, resume):
     else:
         save_json(manifest_path, manifest)
     save_json(directory / "validation.json", validate(port))
-    env = IceboatEnv(settings,port=port)
+    recorder = Recorder(directory/"training.sqlite3")
+    env = IceboatEnv(settings,port=port,recorder=recorder)
+    env.model = f"{directory.name}/{manifest['commit']}"
     checkpoints = directory / "checkpoints"
     try:
         if resume:
@@ -130,6 +143,7 @@ def run(settings, directory, port, resume):
             if not saved:
                 raise ValueError("No completed rollout checkpoint")
             model = CheckpointPPO.load(saved[-1],env=env,device=settings["device"])
+            env.decisions = env.policy_step = model.num_timesteps
             # Restart at an episode boundary with a deterministic, distinct seed stream.
             model.get_env().seed(settings["seed"] + model.num_timesteps)
         else:
@@ -143,14 +157,20 @@ def run(settings, directory, port, resume):
             model.learn(remaining,reset_num_timesteps=False,callback=Metrics(directory))
             seconds = time.monotonic() - start
             append(directory / "throughput.jsonl",dict(decisions=remaining,seconds=seconds,steps_per_second=remaining/seconds))
+        recorder.end("budget")
         model.save(directory / "export.zip")
     finally:
         env.close()
+        recorder.close()
     results = []
     initial = PPO.load(directory / "initial.zip",device="cpu")
-    for name, agent in [("random",None),("rule",None),("initial",initial),("trained",model)]:
-        results.append(evaluate(agent,settings,port,name,directory))
-        save_json(directory / "evaluation.json", results)
+    eval_recorder = Recorder(directory/"evaluation.sqlite3")
+    try:
+        for name, agent in [("random",None),("rule",None),("initial",initial),("trained",model)]:
+            results.append(evaluate(agent,settings,port,name,directory,recorder=eval_recorder))
+            save_json(directory / "evaluation.json", results)
+    finally:
+        eval_recorder.close()
     policies = [r for r in results if r["agent"] in ("initial","trained")]
     winner = max(policies,key=lambda r:(r["rate"], -(r["median"] or float("inf"))))
     (initial if winner["agent"] == "initial" else model).save(directory/"best.zip")

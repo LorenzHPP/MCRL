@@ -50,7 +50,12 @@ record Course(String name, int originX, int originZ, int dx, int dz, int halfWid
         double x = originX + .5 + dz * lateral;
         double z = originZ + .5 - dx * lateral;
         float yaw = (dx == 1 ? -90 : 0) + (float)((random.nextDouble() - .5) * 8);
+        // The entity spawn packet encodes angles in 1/256 turns. Use that same
+        // heading on both sides so a late orientation update cannot change tick zero.
+        yaw = (float)(Math.floor(yaw * 256.0 / 360.0) * 360.0 / 256.0);
         player.teleport(world, x, FLOOR + 1, z, yaw, 0);
+        player.setVelocity(net.minecraft.util.math.Vec3d.ZERO);
+        player.velocityModified = true;
         var boat = new BoatEntity(world, x, FLOOR + 1, z);
         boat.setYaw(yaw);
         boat.addCommandTag("mcrl");

@@ -4,24 +4,25 @@ import sqlite3
 import numpy as np
 
 from .parkour import ParkourEnv, unpack
+from .env import IceboatEnv
 from .replay import read_episode
 
 
 def play(path, episode, port):
     with sqlite3.connect(f"file:{path}?mode=ro", uri=True) as db:
         header,outcome,frames = read_episode(db,episode)
-    if header["discipline"] != "parkour":
-        raise ValueError("This input playback driver expects parkour")
-    env = ParkourEnv({**header["config"],"ticks":1},port=port,track=header["track"])
+    env_type = {"parkour":ParkourEnv,"iceboat":IceboatEnv}[header["discipline"]]
+    env = env_type({**header["config"],"ticks":1},port=port,track=header["track"])
     maximum = 0.
     try:
         env.reset(options={"map_seed":header["seed"]})
         if env.geometry != header["geometry"] or env.sample != header["start"]:
             raise ValueError("Start state or course differs from recording")
         for expected in frames:
-            _,_,_,_,info = env.step(unpack(expected["action"]))
+            act = unpack(expected["action"]) if header["discipline"]=="parkour" else expected["action"]
+            _,_,_,_,info = env.step(act)
             f,parts,events = env.last_ticks[0]
-            for name in ("pos","yaw","pitch","vel"):
+            for name in ("pos","yaw","pitch","vel",*(["rider"] if header.get("rider_pose") else [])):
                 delta = np.max(np.abs(np.asarray(f[name])-expected[name]))
                 maximum = max(maximum,float(delta))
             if maximum > 1e-5 or any(f[k] != expected[k] for k in ("ground","sprint","support","collision","action")):

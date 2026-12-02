@@ -255,4 +255,5 @@ local.properties
 *.sqlite3
 *.sqlite3-wal
 *.sqlite3-shm
+*.writer.lock
 *.mp4

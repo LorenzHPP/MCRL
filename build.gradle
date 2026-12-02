@@ -23,6 +23,7 @@ loom {
             vmArg '-Dmcrl.enabled=true'
             vmArg "-Dmcrl.discipline=${providers.gradleProperty('discipline').getOrElse('iceboat')}"
             vmArg "-Dmcrl.port=${providers.gradleProperty('port').getOrElse('47181')}"
+            vmArg "-Dmcrl.rate=${providers.gradleProperty('mcrlRate').getOrElse('20')}"
             programArgs '--width', '640', '--height', '360'
         }
     }

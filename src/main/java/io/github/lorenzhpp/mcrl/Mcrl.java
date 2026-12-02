@@ -21,6 +21,7 @@ import net.minecraft.world.level.LevelInfo;
 public final class Mcrl implements ClientModInitializer {
     private static final String DISCIPLINE = System.getProperty("mcrl.discipline", "iceboat");
     private static final boolean PARKOUR = DISCIPLINE.equals("parkour");
+    private static final int RATE = Integer.getInteger("mcrl.rate",20);
     static final String WORLD = PARKOUR ? "MCRL-Parkour-v1" : "MCRL-Iceboat-v1";
     private static Parkour parkour;
     private static long resetSeed;
@@ -43,12 +44,17 @@ public final class Mcrl implements ClientModInitializer {
 
     @Override public void onInitializeClient() {
         if (!PARKOUR && !DISCIPLINE.equals("iceboat")) throw new IllegalArgumentException(DISCIPLINE);
+        if (RATE < 20 || RATE > 120) throw new IllegalArgumentException("Expected 20..120 ticks/s");
         if (ENABLED) Bridge.listen(Integer.getInteger("mcrl.port", 47181));
     }
 
     private static void launch(MinecraftClient mc) {
         booted = true;
         mc.options.pauseOnLostFocus = false;
+        if (RATE > 20) {
+            mc.options.getEnableVsync().setValue(false);
+            mc.options.getMaxFps().setValue(260);
+        }
         if (PARKOUR) {
             mc.options.getAutoJump().setValue(false);
             mc.options.getSprintToggled().setValue(false);
@@ -110,6 +116,7 @@ public final class Mcrl implements ClientModInitializer {
                     result.addProperty("ready", ready(mc));
                     result.addProperty("discipline", DISCIPLINE);
                     result.addProperty("world", WORLD);
+                    result.addProperty("tick_rate",RATE);
                     result.addProperty("action_version", 1);
                     result.addProperty("observation_version", 1);
                     job.response().complete(result);
@@ -142,6 +149,7 @@ public final class Mcrl implements ClientModInitializer {
                     deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(45);
                     spawn = CompletableFuture.supplyAsync(() -> {
                         var world = server.getOverworld();
+                        if (server.getTickManager().getTickRate() != RATE) server.getTickManager().setTickRate(RATE);
                         if (PARKOUR) {
                             if (built.add(track)) layout.build(world);
                             var player = Objects.requireNonNull(server.getPlayerManager().getPlayer(playerId));

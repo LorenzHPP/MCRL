@@ -5,7 +5,8 @@ param(
     [string] $Runtime = (Join-Path $env:LOCALAPPDATA 'MCRL\runtime'),
     [switch] $RepairAssets,
     [ValidateSet('iceboat','parkour')] [string] $Discipline = 'iceboat',
-    [ValidateRange(1,65535)] [int] $Port = 47181
+    [ValidateRange(1,65535)] [int] $Port = 47181,
+    [ValidateRange(20,120)] [int] $TickRate = 20
 )
 $ErrorActionPreference = 'Stop'
 if (!$Jdk -or !(Test-Path -LiteralPath (Join-Path $Jdk 'bin\javac.exe'))) {
@@ -36,9 +37,9 @@ try {
         $assets = Join-Path $env:GRADLE_USER_HOME 'caches\fabric-loom\assets'
         & python (Join-Path $PSScriptRoot 'verify_assets.py') $assets (Join-Path $env:APPDATA '.minecraft\assets') (Join-Path $env:APPDATA 'ModrinthApp\meta\assets')
         if ($LASTEXITCODE) { throw 'Asset verification failed' }
-        & .\gradlew.bat "-PmcrlSourceDir=$sourceCode" "-PmcrlRunDir=$runDir" "-Pdiscipline=$Discipline" "-Pport=$Port" runClient -x downloadAssets
+        & .\gradlew.bat "-PmcrlSourceDir=$sourceCode" "-PmcrlRunDir=$runDir" "-PmcrlRate=$TickRate" "-Pdiscipline=$Discipline" "-Pport=$Port" runClient -x downloadAssets
     } else {
-        & .\gradlew.bat "-PmcrlSourceDir=$sourceCode" "-PmcrlRunDir=$runDir" "-Pdiscipline=$Discipline" "-Pport=$Port" runClient
+        & .\gradlew.bat "-PmcrlSourceDir=$sourceCode" "-PmcrlRunDir=$runDir" "-PmcrlRate=$TickRate" "-Pdiscipline=$Discipline" "-Pport=$Port" runClient
     }
     if ($LASTEXITCODE) { throw "Minecraft exited with status $LASTEXITCODE" }
 } finally {

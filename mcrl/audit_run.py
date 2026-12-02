@@ -18,10 +18,12 @@ def audit_run(directory):
     ticks = jumps = decisions = completed = 0
     last_decision = 0
     recovered = []
+    unacknowledged = []
     with sqlite3.connect(path.resolve().as_uri()+"?mode=ro",uri=True) as db:
         if db.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
             raise ValueError("SQLite integrity check failed")
-        for (episode,) in db.execute("SELECT id FROM episodes ORDER BY id"):
+        entries = list(db.execute("SELECT id,json_extract(header,'$.decision') FROM episodes ORDER BY id"))
+        for index,(episode,_) in enumerate(entries):
             header,outcome,frames = replay.read_episode(db,episode)
             outcomes[outcome] += 1
             ticks += len(frames)
@@ -39,7 +41,15 @@ def audit_run(directory):
                 previous = f["decision"]
             last_decision = previous
             if outcome in ("fall","finish","timeout"):
-                row = rows[completed]
+                row = rows[completed] if completed < len(rows) else None
+                # DummyVecEnv resets a completed game before calling the SB3 callback.
+                # A disconnect in that reset leaves the full terminal tick in the archive.
+                rewound_next = index+1<len(entries) and entries[index+1][1]<previous
+                if rewound_next and (row is None or row["step"]!=previous):
+                    unacknowledged.append(dict(episode=episode,step=previous,outcome=outcome))
+                    continue
+                if row is None:
+                    raise ValueError(f"Missing trainer record for completed episode {episode}")
                 completed += 1
                 total = sum(sum(f["parts"].values()) for f in frames)
                 if (row["outcome"]!=outcome or row["ticks"]!=len(frames) or
@@ -65,7 +75,8 @@ def audit_run(directory):
     report = dict(confirmed_model_decisions=expected_steps[-1],recorded_decisions=decisions,
         verified_checkpoints=len(checkpoints),ticks=ticks,jumps=jumps,outcomes=dict(outcomes),
         recoveries=recovered,decisions_from_discarded_rollouts=discarded,
-        matched_completed_episodes=completed,archive_bytes=path.stat().st_size,
+        matched_completed_episodes=completed,terminal_before_failed_reset=unacknowledged,
+        archive_bytes=path.stat().st_size,
         bytes_per_1000_decisions=path.stat().st_size*1000/decisions,timed_decisions=timed_decisions,
         timed_training_seconds=elapsed,measured_decisions_per_second=timed_decisions/elapsed)
     if settings["ticks"]==1:

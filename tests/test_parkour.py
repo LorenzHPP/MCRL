@@ -33,6 +33,8 @@ def test_landing_requires_support_and_progress_is_not_repeatable():
 def test_lossless_multiblock_recording_interrupt_and_corruption(tmp_path):
     path = tmp_path/"test.sqlite3"
     rec = replay.Recorder(path)
+    with pytest.raises(RuntimeError,match="writer"):
+        replay.Recorder(path)
     episode = rec.begin(dict(track="first_jump",reward_names=["progress","time"]))
     expected = []
     for i in range(135):
@@ -49,3 +51,33 @@ def test_lossless_multiblock_recording_interrupt_and_corruption(tmp_path):
         db.execute("UPDATE blocks SET digest=zeroblob(32) WHERE first_tick=65")
         with pytest.raises(ValueError,match="checksum"):
             replay.read_episode(db,episode)
+
+
+def test_parkour_optimizer_checkpoint_metadata_and_resume(tmp_path):
+    import gymnasium as gym
+    import torch
+    from mcrl.parkour_train import ParkourPPO
+
+    class SyntheticParkour(gym.Env):
+        action_space = gym.spaces.MultiDiscrete(DIMS)
+        observation_space = gym.spaces.Box(-1,1,(28,),np.float32)
+        model = "synthetic"
+        settings = config(DEFAULT)
+
+        def reset(self, *, seed=None, options=None):
+            super().reset(seed=seed)
+            return self.observation_space.low.copy(), {}
+
+        def step(self, action):
+            return self.observation_space.high.copy(), 1., True, False, {}
+
+    torch.set_num_threads(1)
+    env = SyntheticParkour()
+    model = ParkourPPO("MlpPolicy",env,seed=10,n_steps=4,batch_size=4,n_epochs=1,
+                       tensorboard_log=str(tmp_path/"tb"))
+    model.learn(4)
+    saved = ParkourPPO.load(tmp_path/"checkpoints"/"ppo-00000004.zip",env=env)
+    assert saved.mcrl["stage"]==2 and saved.mcrl["config"]==env.settings
+    assert saved.num_timesteps==saved.mcrl["policy_step"]==4
+    saved.learn(4,reset_num_timesteps=False)
+    assert (tmp_path/"checkpoints"/"ppo-00000008.zip").is_file()

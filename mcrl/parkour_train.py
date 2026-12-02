@@ -120,23 +120,25 @@ def run(settings, directory, port, resume=False):
                         action_version=ACTION_VERSION,replay_version=replay.VERSION)
         save_json(directory/"manifest.json",manifest)
     acceptance = directory / "acceptance"
-    if not (acceptance/"validation.json").exists():
-        validate(port,acceptance if not acceptance.exists() else directory/f"acceptance-{time.time_ns()}")
+    if not (acceptance/"validation.json").exists() and not (directory/"accepted.json").exists():
+        target = acceptance if not acceptance.exists() else directory/f"acceptance-{time.time_ns()}"
+        validate(port,target)
+        save_json(directory/"accepted.json",dict(directory=target.name,commit=commit))
     path = directory/"training.sqlite3"
     recorder = replay.Recorder(path)
     env = ParkourEnv(settings,port=port,recorder=recorder)
     env.model = f"{directory.name}/{manifest['commit']}"
     try:
-        if resume:
+        if resume and (directory/"initial.zip").exists():
             files = sorted((directory/"checkpoints").glob("ppo-*.zip"))
-            if not files:
-                raise ValueError("No complete checkpoint to resume")
-            model = ParkourPPO.load(files[-1],env=env,device=settings["device"])
+            source = files[-1] if files else directory/"initial.zip"
+            model = ParkourPPO.load(source,env=env,device=settings["device"])
             if model.mcrl["obs_version"]!=OBS_VERSION or model.mcrl["action_version"]!=ACTION_VERSION:
                 raise ValueError("Incompatible model")
             env.decisions = env.policy_step = model.num_timesteps
-            env.np_random.bit_generator.state = model.mcrl["seed_state"]
-            model.get_env()._reset_seeds()
+            if "seed_state" in model.mcrl:
+                env.np_random.bit_generator.state = model.mcrl["seed_state"]
+                model.get_env()._reset_seeds()
         else:
             model = ParkourPPO("MlpPolicy",env,seed=settings["seed"],device=settings["device"],
                                n_steps=settings["rollout"],batch_size=64,verbose=0,

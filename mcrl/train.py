@@ -182,10 +182,11 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--config", type=Path, default=DEFAULT)
     parser.add_argument("--run", type=Path, required=True)
-    parser.add_argument("--port", type=int, default=47181)
+    parser.add_argument("--port", type=int)
     parser.add_argument("--resume", action="store_true")
     args = parser.parse_args()
     settings = config(args.config)
     if settings["decisions"] % settings["rollout"]:
         parser.error("Decision budget must be a whole number of PPO rollouts")
-    run(settings,args.run.resolve(),args.port,args.resume)
+    port = args.port if args.port is not None else (47182 if settings.get("discipline")=="parkour" else 47181)
+    run(settings,args.run.resolve(),port,args.resume)

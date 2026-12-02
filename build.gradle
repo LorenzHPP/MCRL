@@ -11,10 +11,17 @@ dependencies {
     modImplementation 'net.fabricmc:fabric-loader:0.16.14'
 }
 java { toolchain.languageVersion = JavaLanguageVersion.of(21) }
+if (providers.gradleProperty('mcrlSourceDir').isPresent()) {
+    def sources = file(providers.gradleProperty('mcrlSourceDir').get())
+    sourceSets.main.java.setSrcDirs([new File(sources, 'main/java')])
+    sourceSets.main.resources.setSrcDirs([new File(sources, 'main/resources')])
+}
 loom {
     runs {
         client {
             vmArg '-Dmcrl.enabled=true'
+            vmArg "-Dmcrl.discipline=${providers.gradleProperty('discipline').getOrElse('iceboat')}"
+            vmArg "-Dmcrl.port=${providers.gradleProperty('port').getOrElse('47181')}"
             programArgs '--width', '640', '--height', '360'
         }
     }

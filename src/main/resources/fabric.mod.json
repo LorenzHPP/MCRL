@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "mcrl",
   "version": "0.1.0",
-  "name": "MCRL Iceboat",
+  "name": "MCRL",
   "environment": "client",
   "entrypoints": {"client": ["io.github.lorenzhpp.mcrl.Mcrl"]},
   "mixins": ["mcrl.mixins.json"],

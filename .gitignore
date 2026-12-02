@@ -252,3 +252,7 @@ artifacts/
 *.key
 launcher_accounts.json
 local.properties
+*.sqlite3
+*.sqlite3-wal
+*.sqlite3-shm
+*.mp4

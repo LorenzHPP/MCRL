@@ -19,7 +19,12 @@ import net.minecraft.world.gen.*;
 import net.minecraft.world.level.LevelInfo;
 
 public final class Mcrl implements ClientModInitializer {
-    static final String WORLD = "MCRL-Iceboat-v1";
+    private static final String DISCIPLINE = System.getProperty("mcrl.discipline", "iceboat");
+    private static final boolean PARKOUR = DISCIPLINE.equals("parkour");
+    static final String WORLD = PARKOUR ? "MCRL-Parkour-v1" : "MCRL-Iceboat-v1";
+    private static Parkour parkour;
+    private static long resetSeed;
+    private static boolean spatial, grounded;
     private static final boolean ENABLED = Boolean.getBoolean("mcrl.enabled");
     private static boolean booted, locked, serverRunning, clientRunning;
     private static IntegratedServer owner;
@@ -37,18 +42,24 @@ public final class Mcrl implements ClientModInitializer {
     private static final double RANGE = 32;
 
     @Override public void onInitializeClient() {
+        if (!PARKOUR && !DISCIPLINE.equals("iceboat")) throw new IllegalArgumentException(DISCIPLINE);
         if (ENABLED) Bridge.listen(Integer.getInteger("mcrl.port", 47181));
     }
 
     private static void launch(MinecraftClient mc) {
         booted = true;
         mc.options.pauseOnLostFocus = false;
+        if (PARKOUR) {
+            mc.options.getAutoJump().setValue(false);
+            mc.options.getSprintToggled().setValue(false);
+            mc.options.getSneakToggled().setValue(false);
+        }
         var loader = mc.createIntegratedServerLoader();
         if (Files.exists(mc.runDirectory.toPath().resolve("saves").resolve(WORLD).resolve("level.dat"))) {
             loader.start(WORLD, () -> mc.setScreen(new TitleScreen()));
             return;
         }
-        var info = new LevelInfo(WORLD, GameMode.CREATIVE, false, Difficulty.PEACEFUL, false,
+        var info = new LevelInfo(WORLD, PARKOUR ? GameMode.ADVENTURE : GameMode.CREATIVE, false, Difficulty.PEACEFUL, false,
                 new GameRules(), DataConfiguration.SAFE_MODE);
         loader.createAndStart(WORLD, info, new GeneratorOptions(47181L, false, false),
                 registries -> registries.get(RegistryKeys.WORLD_PRESET).getOrThrow(WorldPresets.FLAT)
@@ -97,12 +108,20 @@ public final class Mcrl implements ClientModInitializer {
                 case "HEALTH_CHECK" -> {
                     var result = new JsonObject();
                     result.addProperty("ready", ready(mc));
+                    result.addProperty("discipline", DISCIPLINE);
+                    result.addProperty("world", WORLD);
+                    result.addProperty("action_version", 1);
+                    result.addProperty("observation_version", 1);
                     job.response().complete(result);
                     return;
                 }
                 case "RESET" -> {
                     if (!ready(mc)) throw new IllegalStateException("Open the local MCRL world first");
-                    var next = Course.named(body.get("track").getAsString());
+                    String requested = body.has("discipline") ? body.get("discipline").getAsString() : "iceboat";
+                    if (!DISCIPLINE.equals(requested)) throw new IllegalArgumentException("Wrong discipline: "+requested);
+                    String track = body.get("track").getAsString();
+                    var next = PARKOUR ? null : Course.named(track);
+                    var layout = PARKOUR ? Parkour.named(track) : null;
                     int maxTicks = body.get("limit").getAsInt();
                     if (maxTicks < 1 || maxTicks > 10000) throw new IllegalArgumentException("Invalid tick limit");
                     long seed = body.get("seed").getAsLong();
@@ -111,6 +130,9 @@ public final class Mcrl implements ClientModInitializer {
                     var server = owner;
                     var playerId = mc.player.getUuid();
                     course = next;
+                    parkour = layout;
+                    resetSeed = seed;
+                    spatial = !body.has("mode") || body.get("mode").getAsString().equals("spatial");
                     limit = maxTicks;
                     episode++;
                     stableTicks = 0;
@@ -120,6 +142,12 @@ public final class Mcrl implements ClientModInitializer {
                     deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(45);
                     spawn = CompletableFuture.supplyAsync(() -> {
                         var world = server.getOverworld();
+                        if (PARKOUR) {
+                            if (built.add(track)) layout.build(world);
+                            var player = Objects.requireNonNull(server.getPlayerManager().getPlayer(playerId));
+                            layout.reset(world,player,seed);
+                            return playerId;
+                        }
                         if (!built.contains(next.name())) {
                             next.build(world);
                             built.add(next.name());
@@ -157,15 +185,18 @@ public final class Mcrl implements ClientModInitializer {
 
     private static int readAction(JsonObject body) {
         int value = body.get("action").getAsInt();
-        if (value < 0 || value > 8) throw new IllegalArgumentException("action must be 0..8");
+        if (value < 0 || value > (PARKOUR ? 639 : 8)) throw new IllegalArgumentException("Invalid action");
         return value;
     }
 
     private static void finishReset(MinecraftClient mc) {
         if (!spawn.isDone()) return;
         UUID expected = spawn.join();
-        if (!(mc.player.getVehicle() instanceof BoatEntity boat) || !boat.getUuid().equals(expected) ||
-                stableTicks < 4 || serverRunning || clientRunning) return;
+        if (stableTicks < (PARKOUR ? 12 : 4) || serverRunning || clientRunning) return;
+        if (PARKOUR) {
+            if (!mc.player.getUuid().equals(expected) || !parkour.atStart(mc.player,resetSeed)) return;
+            grounded = true;
+        } else if (!(mc.player.getVehicle() instanceof BoatEntity boat) || !boat.getUuid().equals(expected)) return;
         mounted = expected;
         locked = true;
         spawn = null;
@@ -185,6 +216,10 @@ public final class Mcrl implements ClientModInitializer {
         pending = null;
     }
     private static void keys(MinecraftClient mc, int value) {
+        if (PARKOUR) {
+            Parkour.keys(mc,value,locked);
+            return;
+        }
         mc.options.forwardKey.setPressed(value == 1 || value == 5 || value == 6);
         mc.options.leftKey.setPressed(value == 2 || value == 5 || value == 7);
         mc.options.rightKey.setPressed(value == 3 || value == 6 || value == 8);
@@ -203,6 +238,23 @@ public final class Mcrl implements ClientModInitializer {
         if (!clientRunning) return;
         clientRunning = false;
         if (owner == null || mc.player == null) return;
+        if (PARKOUR) {
+            if (!locked) {
+                if (spawn != null && spawn.isDone() && parkour.atStart(mc.player,resetSeed)) stableTicks++;
+                else stableTicks = 0;
+                return;
+            }
+            clientTicks++;
+            var frame = parkour.sample(mc,action,spatial);
+            boolean ground = frame.get("ground").getAsBoolean();
+            if ((parkour.movement() || !grounded) && frame.get("support").getAsInt() == 1) end = "finish";
+            else if (mc.player.getY() < Parkour.FLOOR-2) end = "fall";
+            else if (clientTicks >= limit) end = "timeout";
+            grounded = ground;
+            frames.add(frame);
+            if (!end.isEmpty()) target = clientTicks;
+            return;
+        }
         if (!(mc.player.getVehicle() instanceof BoatEntity boat)) return;
         if (!locked) {
             if (spawn != null && spawn.isDone() && !spawn.isCompletedExceptionally() &&
@@ -234,15 +286,20 @@ public final class Mcrl implements ClientModInitializer {
 
     private static JsonObject state(MinecraftClient mc) {
         var boat = (BoatEntity) mc.player.getVehicle();
-        if (boat == null || !boat.getUuid().equals(mounted)) throw new IllegalStateException("Boat lost");
+        if (!PARKOUR && (boat == null || !boat.getUuid().equals(mounted))) throw new IllegalStateException("Boat lost");
         var reply = new JsonObject();
         reply.addProperty("episode", episode);
         reply.addProperty("tick", clientTicks);
         reply.addProperty("server_tick", serverTicks);
         reply.addProperty("world_time", serverTime);
         reply.addProperty("end", end);
-        reply.addProperty("length", course.length());
-        reply.add("sample", sample(mc, boat));
+        if (PARKOUR) {
+            if (clientTicks == 0) reply.add("geometry",parkour.geometry());
+            reply.add("sample", parkour.sample(mc,action,spatial));
+        } else {
+            reply.addProperty("length", course.length());
+            reply.add("sample", sample(mc, boat));
+        }
         return reply;
     }
 

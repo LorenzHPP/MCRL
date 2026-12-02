@@ -1,0 +1,189 @@
+"""Vanilla player environment. The policy sees only the selected observation channels."""
+import math
+from pathlib import Path
+
+import gymnasium as gym
+import numpy as np
+
+from . import replay
+from .bridge import BridgeError, Client
+from .env import config
+from .iceboat import body_frame
+
+DEFAULT = Path(__file__).resolve().parents[1] / "configs" / "parkour-pilot.json"
+DIMS = (3, 3, 2, 2, 2, 5)
+ACTION_VERSION = OBS_VERSION = 1
+
+
+def pack(action):
+    a,b,sprint,jump,sneak,turn = map(int,action)
+    return (0,1,2)[a] | (0,4,8)[b] | sprint*16 | jump*32 | sneak*64 | turn*128
+
+
+def unpack(code):
+    return [code & 3, (code >> 2) & 3, (code >> 4) & 1, (code >> 5) & 1,
+            (code >> 6) & 1, code >> 7]
+
+
+def action_features(code):
+    return [float(bool(code & (1 << bit))) for bit in range(7)] + [(0,-1/3,1/3,-1,1)[code >> 7]]
+
+
+class ParkourScore:
+    def __init__(self, geometry, start, weights):
+        self.geometry = geometry
+        self.weights = weights
+        self.previous = start
+        self.closest = self.distance(start)
+        self.ended = False
+
+    def distance(self, f):
+        x,y,z = f["pos"]
+        left,floor,near,right,_,far = self.geometry["platforms"][-1]
+        return math.hypot(max(left-x,0,x-right-1), max(near-z,0,z-far-1))
+
+    def tick(self, f, timeout):
+        if self.ended:
+            raise ValueError("Episode already ended")
+        events = 0
+        parts = dict.fromkeys(self.weights,0.)
+        parts["time"] = self.weights["time"]
+        if self.previous["ground"] and not f["ground"] and f["vel"][1] > 0:
+            events |= replay.JUMP
+        landed = not self.previous["ground"] and f["ground"]
+        if landed:
+            events |= replay.LAND
+        if f["collision"] and not self.previous["collision"]:
+            events |= replay.CONTACT
+        outcome = ""
+        if f["pos"][1] < self.geometry["floor"]-2:
+            outcome = "fall"
+            parts["fall"] = self.weights["fall"]
+            events |= replay.FALL
+        else:
+            distance = self.distance(f)
+            parts["progress"] = max(0., self.closest-distance) * self.weights["progress"]
+            self.closest = min(self.closest,distance)
+            if f["ground"] and f["support"] == 1 and (landed or self.geometry["movement"]):
+                if landed:
+                    parts["landing"] = self.weights["landing"]
+                parts["finish"] = self.weights["finish"]
+                events |= replay.TARGET | replay.FINISH
+                outcome = "finish"
+            elif timeout:
+                events |= replay.TIMEOUT
+                outcome = "timeout"
+        self.previous = f
+        self.ended = bool(outcome)
+        return parts,events,outcome
+
+
+class ParkourEnv(gym.Env):
+    metadata = {"render_modes": []}
+
+    def __init__(self, settings=None, *, port=47182, track=None, recorder=None):
+        self.settings = settings or config(DEFAULT)
+        self.track = track or self.settings["track"]
+        self.mode = self.settings["mode"]
+        if self.mode not in ("spatial","telemetry") or self.settings["ticks"] not in (1,2):
+            raise ValueError("Expected spatial/telemetry and one or two ticks")
+        self.port = port
+        self.client = None
+        self.recorder = recorder
+        self.decisions = self.policy_step = 0
+        self.model = "validation"
+        self.action_space = gym.spaces.MultiDiscrete(DIMS)
+        size = 28 + (119 if self.mode == "spatial" else 0) + 3*int(self.settings["target_vector"])
+        self.observation_space = gym.spaces.Box(-1,1,(size,),np.float32)
+
+    def observation(self, prev):
+        f = self.sample
+        yaw = f["yaw"]
+        theta = math.radians(yaw-self.initial_yaw)
+        v = np.array(f["vel"])
+        values = [*body_frame(v,yaw), *body_frame(v-prev["vel"],yaw)*2,
+                  math.sin(theta),math.cos(theta),((yaw-prev["yaw"]+180)%360-180)/15,
+                  f["ground"],f["sprint"],f["collision"],
+                  *action_features(self.history[0]),*action_features(self.history[1])]
+        if self.mode == "spatial":
+            values.extend(int(bit) for bit in f["grid"])
+            values.extend(np.asarray(f["rays"])/6)
+            values.extend(np.asarray(f["edges"])/4)
+        if self.settings["target_vector"]:
+            x,y,z,x2,_,z2 = self.geometry["platforms"][-1]
+            vector = np.array([(x+x2+1)/2,y+1,(z+z2+1)/2])-f["pos"]
+            values.extend(body_frame(vector,yaw)/16)
+        return np.clip(np.asarray(values,dtype=np.float32),-1,1)
+
+    def reset(self, *, seed=None, options=None):
+        super().reset(seed=seed)
+        if self.client is None:
+            self.client = Client(self.port)
+        start_seed = (options or {}).get("map_seed")
+        if start_seed is None:
+            start_seed = int(self.np_random.integers(0,2**31))
+        s = self.client.request("RESET",discipline="parkour",track=self.track,seed=start_seed,
+                                mode=self.mode,limit=self.settings["episode_ticks"])
+        self.episode = s["episode"]
+        self.geometry = s["geometry"]
+        self.tick = s["tick"]
+        self.world_time = s["world_time"]
+        self.sample = s["sample"]
+        self.initial_yaw = self.sample["yaw"]
+        self.history = [0,0]
+        self.score = ParkourScore(self.geometry,self.sample,self.settings["reward"])
+        self.last_ticks = []
+        if self.recorder:
+            self.recorder.begin(dict(discipline="parkour",track=self.track,seed=start_seed,start=self.sample,
+                geometry=self.geometry,model=self.model,policy_step=self.policy_step,decision=self.decisions,
+                stage=self.settings["stage"],config=self.settings,obs_version=OBS_VERSION,action_version=ACTION_VERSION,
+                reward_names=sorted(self.settings["reward"])))
+        return self.observation(self.sample), {"seed": start_seed}
+
+    def step(self, action):
+        if not self.action_space.contains(np.asarray(action)):
+            raise ValueError("Invalid parkour action")
+        code = pack(action)
+        ticks = self.settings["ticks"]
+        s = self.client.request("STEP",episode=self.episode,action=code,ticks=ticks)
+        fs = s["frames"]
+        if (s["episode"] != self.episode or s["start"] != self.tick or
+                not 1 <= len(fs) <= ticks or (len(fs)<ticks and not s["end"]) or
+                s["server_tick"] != s["tick"] or s["tick"] != self.tick+len(fs) or
+                s["world_time"] != self.world_time+len(fs)):
+            raise BridgeError("Parkour tick acknowledgement mismatch")
+        self.world_time = s["world_time"]
+        self.decisions += 1
+        totals = dict.fromkeys(self.settings["reward"],0.)
+        self.last_ticks = []
+        for f in fs:
+            self.tick += 1
+            prev, self.sample = self.sample, f
+            parts,events,outcome = self.score.tick(f,self.tick >= self.settings["episode_ticks"])
+            if f["action"] != code:
+                raise BridgeError("Applied action mismatch")
+            for name,value in parts.items():
+                totals[name] += value
+            self.last_ticks.append((f,parts,events))
+            if self.recorder:
+                self.recorder.append(self.decisions,self.policy_step,f,parts,events)
+        if outcome != s["end"]:
+            raise BridgeError("Parkour termination disagrees with game")
+        if self.recorder and outcome:
+            self.recorder.end(outcome)
+        self.history = [self.history[-1],code]
+        info = dict(tick=self.tick,outcome=outcome,pos=f["pos"],speed=float(np.linalg.norm(f["vel"]))*20,
+                    reward_parts=totals,action=code,events=[row[2] for row in self.last_ticks])
+        return self.observation(prev),sum(totals.values()),outcome in ("finish","fall"),outcome=="timeout",info
+
+    def close(self):
+        if self.recorder:
+            self.recorder.end("interrupted")
+        if self.client:
+            self.client.close()
+            self.client = None
+
+
+def reference_action(env):
+    at_edge = env.sample["edges"][0] < .85 and env.sample["ground"]
+    return [1,0,1,int(at_edge),0,0]

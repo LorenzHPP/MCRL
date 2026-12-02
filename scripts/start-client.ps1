@@ -19,24 +19,26 @@ $destination = Join-Path $Runtime 'client'
 $env:GRADLE_USER_HOME = Join-Path $Runtime 'gradle-cache'
 New-Item -ItemType Directory -Force $destination | Out-Null
 $sourceCode = Join-Path $source 'src'
+$runDir = "run-$Discipline-$Port"
 foreach ($name in 'gradle','gradlew','gradlew.bat','build.gradle','settings.gradle','gradle.properties') {
     Copy-Item -LiteralPath (Join-Path $source $name) -Destination $destination -Recurse -Force
 }
 Push-Location -LiteralPath $destination
 try {
-    New-Item -ItemType Directory -Force run | Out-Null
-    if (!(Test-Path -LiteralPath 'run\options.txt')) {
+    New-Item -ItemType Directory -Force $runDir | Out-Null
+    $options = Join-Path $runDir 'options.txt'
+    if (!(Test-Path -LiteralPath $options)) {
         @('version:3955','onboardAccessibility:false','pauseOnLostFocus:false','tutorialStep:none',
           'renderDistance:3','simulationDistance:5','enableVsync:false','maxFps:60','soundCategory_master:0.0') |
-            Set-Content -Encoding ascii 'run\options.txt'
+            Set-Content -Encoding ascii $options
     }
     if ($RepairAssets) {
         $assets = Join-Path $env:GRADLE_USER_HOME 'caches\fabric-loom\assets'
         & python (Join-Path $PSScriptRoot 'verify_assets.py') $assets (Join-Path $env:APPDATA '.minecraft\assets') (Join-Path $env:APPDATA 'ModrinthApp\meta\assets')
         if ($LASTEXITCODE) { throw 'Asset verification failed' }
-        & .\gradlew.bat "-PmcrlSourceDir=$sourceCode" "-Pdiscipline=$Discipline" "-Pport=$Port" runClient -x downloadAssets
+        & .\gradlew.bat "-PmcrlSourceDir=$sourceCode" "-PmcrlRunDir=$runDir" "-Pdiscipline=$Discipline" "-Pport=$Port" runClient -x downloadAssets
     } else {
-        & .\gradlew.bat "-PmcrlSourceDir=$sourceCode" "-Pdiscipline=$Discipline" "-Pport=$Port" runClient
+        & .\gradlew.bat "-PmcrlSourceDir=$sourceCode" "-PmcrlRunDir=$runDir" "-Pdiscipline=$Discipline" "-Pport=$Port" runClient
     }
     if ($LASTEXITCODE) { throw "Minecraft exited with status $LASTEXITCODE" }
 } finally {

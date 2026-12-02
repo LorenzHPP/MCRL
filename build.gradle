@@ -19,6 +19,7 @@ if (providers.gradleProperty('mcrlSourceDir').isPresent()) {
 loom {
     runs {
         client {
+            runDir providers.gradleProperty('mcrlRunDir').getOrElse('run')
             vmArg '-Dmcrl.enabled=true'
             vmArg "-Dmcrl.discipline=${providers.gradleProperty('discipline').getOrElse('iceboat')}"
             vmArg "-Dmcrl.port=${providers.gradleProperty('port').getOrElse('47181')}"

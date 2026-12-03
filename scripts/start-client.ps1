@@ -6,7 +6,8 @@ param(
     [switch] $RepairAssets,
     [ValidateSet('iceboat','parkour','replay')] [string] $Discipline = 'iceboat',
     [ValidateRange(1,65535)] [int] $Port = 47181,
-    [ValidateRange(20,120)] [int] $TickRate = 20
+    [ValidateRange(20,120)] [int] $TickRate = 20,
+    [ValidateSet('none','flashback','replaymod')] [string] $ReplayAddon = 'none'
 )
 $ErrorActionPreference = 'Stop'
 if (!$Jdk -or !(Test-Path -LiteralPath (Join-Path $Jdk 'bin\javac.exe'))) {
@@ -17,6 +18,10 @@ $compiler = & (Join-Path $env:JAVA_HOME 'bin\javac.exe') --version
 if ($compiler -notmatch '^javac 21[. ]') { throw "Expected JDK 21, found $compiler" }
 $source = Split-Path $PSScriptRoot -Parent
 $destination = Join-Path $Runtime 'client'
+if ($ReplayAddon -ne 'none') {
+    if ($Discipline -ne 'replay') { throw 'Replay add-ons require the replay discipline.' }
+    $destination = Join-Path $Runtime "viewer-$ReplayAddon"
+}
 $env:GRADLE_USER_HOME = Join-Path $Runtime 'gradle-cache'
 New-Item -ItemType Directory -Force $destination | Out-Null
 $sourceCode = Join-Path $source 'src'
@@ -37,9 +42,9 @@ try {
         $assets = Join-Path $env:GRADLE_USER_HOME 'caches\fabric-loom\assets'
         & python (Join-Path $PSScriptRoot 'verify_assets.py') $assets (Join-Path $env:APPDATA '.minecraft\assets') (Join-Path $env:APPDATA 'ModrinthApp\meta\assets')
         if ($LASTEXITCODE) { throw 'Asset verification failed' }
-        & .\gradlew.bat "-PmcrlSourceDir=$sourceCode" "-PmcrlRunDir=$runDir" "-PmcrlRate=$TickRate" "-Pdiscipline=$Discipline" "-Pport=$Port" runClient -x downloadAssets
+        & .\gradlew.bat "-PmcrlSourceDir=$sourceCode" "-PmcrlRunDir=$runDir" "-PmcrlRate=$TickRate" "-PmcrlViewerAddon=$ReplayAddon" "-Pdiscipline=$Discipline" "-Pport=$Port" runClient -x downloadAssets
     } else {
-        & .\gradlew.bat "-PmcrlSourceDir=$sourceCode" "-PmcrlRunDir=$runDir" "-PmcrlRate=$TickRate" "-Pdiscipline=$Discipline" "-Pport=$Port" runClient
+        & .\gradlew.bat "-PmcrlSourceDir=$sourceCode" "-PmcrlRunDir=$runDir" "-PmcrlRate=$TickRate" "-PmcrlViewerAddon=$ReplayAddon" "-Pdiscipline=$Discipline" "-Pport=$Port" runClient
     }
     if ($LASTEXITCODE) { throw "Minecraft exited with status $LASTEXITCODE" }
 } finally {

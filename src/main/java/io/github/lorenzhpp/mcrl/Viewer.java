@@ -3,10 +3,15 @@ package io.github.lorenzhpp.mcrl;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
 import com.mojang.authlib.GameProfile;
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Base64;
 import java.util.List;
 import java.util.UUID;
+import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.block.Block;
 import net.minecraft.block.Blocks;
 import net.minecraft.client.MinecraftClient;
@@ -15,6 +20,11 @@ import net.minecraft.client.texture.NativeImage;
 import net.minecraft.client.util.ScreenshotRecorder;
 import net.minecraft.entity.Entity;
 import net.minecraft.entity.vehicle.BoatEntity;
+import net.minecraft.entity.decoration.ArmorStandEntity;
+import net.minecraft.entity.EquipmentSlot;
+import net.minecraft.item.ItemStack;
+import net.minecraft.item.Items;
+import net.minecraft.network.packet.s2c.play.EntityPositionS2CPacket;
 import net.minecraft.server.world.ServerWorld;
 import net.minecraft.text.Text;
 import net.minecraft.util.math.BlockPos;
@@ -25,10 +35,18 @@ final class Viewer {
     private record Region(int[] bounds, Block block) {}
     private static List<Region> previous = List.of();
     private static final List<Entity> ghosts = new ArrayList<>();
+    private static final boolean packetRecording = FabricLoader.getInstance().isModLoaded("flashback")
+            || FabricLoader.getInstance().isModLoaded("replaymod");
+    // Access only on the integrated server thread. External recorders consume game packets.
+    private static final List<Entity> packetActors = new ArrayList<>();
 
     static void clear(MinecraftClient mc) {
         if (mc.world!=null) for (Entity actor:ghosts) mc.world.removeEntity(actor.getId(),Entity.RemovalReason.DISCARDED);
         ghosts.clear();
+        if (packetRecording && mc.getServer()!=null) mc.getServer().execute(()->{
+            for (Entity actor:packetActors) actor.discard();
+            packetActors.clear();
+        });
     }
 
     private static Region region(JsonArray raw,Block material) {
@@ -98,7 +116,46 @@ final class Viewer {
         });
     }
 
-    static JsonObject frame(MinecraftClient mc,JsonArray actors) {
+    static void display(MinecraftClient mc,Bridge.Request job) {
+        JsonArray actors=job.body().getAsJsonArray("actors");
+        if (!packetRecording) {
+            job.response().complete(frame(mc,actors));
+            return;
+        }
+        if (actors.size()>8) throw new IllegalArgumentException("Too many replay actors");
+        var server=mc.getServer();
+        server.execute(()->{
+            try {
+                var world=server.getOverworld();
+                for (int i=0;i<actors.size();i++) {
+                    var state=actors.get(i).getAsJsonObject();
+                    double[] p=pose(state);
+                    boolean spawn=i==packetActors.size();
+                    Entity actor=spawn ? (state.get("boat").getAsBoolean() ? new BoatEntity(world,p[0],p[1],p[2]) :
+                            new ArmorStandEntity(world,p[0],p[1],p[2])) : packetActors.get(i);
+                    actor.refreshPositionAndAngles(p[0],p[1],p[2],(float)p[3],(float)p[4]);
+                    actor.setHeadYaw((float)p[3]);
+                    if (spawn) {
+                        actor.setNoGravity(true);
+                        actor.setInvulnerable(true);
+                        actor.setCustomName(Text.literal("MCRL ghost "+(i+1)));
+                        actor.setCustomNameVisible(true);
+                        if (actor instanceof ArmorStandEntity stand)
+                            stand.equipStack(EquipmentSlot.HEAD,new ItemStack(Items.PLAYER_HEAD));
+                        if (!world.spawnEntity(actor)) throw new IllegalStateException("Could not spawn replay actor");
+                        packetActors.add(actor);
+                    }
+                    world.getChunkManager().sendToOtherNearbyPlayers(actor,new EntityPositionS2CPacket(actor));
+                }
+                var result=new JsonObject();
+                result.addProperty("actors",packetActors.size());
+                result.add("ids",Bridge.JSON.toJsonTree(packetActors.stream().map(Entity::getId).toList()));
+                job.response().complete(result);
+            } catch (Exception ex) { job.response().complete(Bridge.error(ex.toString())); }
+        });
+    }
+
+    private static JsonObject frame(MinecraftClient mc,JsonArray actors) {
         if (actors.size()>8) throw new IllegalArgumentException("Too many replay actors");
         if (actors.size()!=ghosts.size()) clear(mc);
         for (int i=0;i<actors.size();i++) {
@@ -116,9 +173,7 @@ final class Viewer {
                 ghosts.add(actor);
             }
             Entity actor=ghosts.get(i);
-            double[] p=Bridge.JSON.fromJson(pose.get("pose"),double[].class);
-            if (p.length!=5 || !java.util.Arrays.stream(p).allMatch(Double::isFinite))
-                throw new IllegalArgumentException("Invalid actor pose");
+            double[] p=pose(pose);
             actor.refreshPositionAndAngles(p[0],p[1],p[2],(float)p[3],(float)p[4]);
             actor.lastRenderX=actor.prevX=p[0]; actor.lastRenderY=actor.prevY=p[1]; actor.lastRenderZ=actor.prevZ=p[2];
             actor.prevYaw=(float)p[3]; actor.prevPitch=(float)p[4];
@@ -130,6 +185,13 @@ final class Viewer {
         return result;
     }
 
+    private static double[] pose(JsonObject state) {
+        double[] pose=Bridge.JSON.fromJson(state.get("pose"),double[].class);
+        if (pose.length!=5 || !Arrays.stream(pose).allMatch(Double::isFinite))
+            throw new IllegalArgumentException("Invalid actor pose");
+        return pose;
+    }
+
     static JsonObject capture(MinecraftClient mc,int width,int height) throws java.io.IOException {
         if (width<16 || width>640 || height<16 || height>360) throw new IllegalArgumentException("Invalid frame size");
         try (var raw=ScreenshotRecorder.takeScreenshot(mc.getFramebuffer()); var scaled=new NativeImage(width,height,false)) {
@@ -138,5 +200,40 @@ final class Viewer {
             result.addProperty("png",Base64.getEncoder().encodeToString(scaled.getBytes()));
             return result;
         }
+    }
+
+    static JsonObject visibleActors(MinecraftClient mc,JsonArray ids) {
+        int present=0;
+        for (var id:ids) if (mc.world.getEntityById(id.getAsInt())!=null) present++;
+        var result=new JsonObject();
+        result.addProperty("present",present);
+        return result;
+    }
+
+    static JsonObject flashback(boolean start) throws ReflectiveOperationException, IOException {
+        if (!FabricLoader.getInstance().isModLoaded("flashback"))
+            throw new IllegalStateException("Start the replay client with Flashback");
+        // Keep the training mod free of a hard dependency on the optional recorder.
+        Class<?> api=Class.forName("com.moulberry.flashback.Flashback");
+        var recorder=api.getField("RECORDER");
+        Path directory=(Path)api.getMethod("getReplayFolder").invoke(null);
+        if (start==(recorder.get(null)!=null))
+            throw new IllegalStateException(start ? "Flashback is already recording" : "Flashback is idle");
+        if (start) {
+            api.getMethod("startRecordingReplay").invoke(null);
+            if (recorder.get(null)==null) throw new IllegalStateException("Flashback did not start recording");
+        } else {
+            Files.createDirectories(directory);
+            Object config=api.getMethod("getConfig").invoke(null);
+            var quicksave=config.getClass().getField("quicksave");
+            boolean previousValue=quicksave.getBoolean(config);
+            try {
+                quicksave.setBoolean(config,true);
+                api.getMethod("finishRecordingReplay").invoke(null);
+            } finally { quicksave.setBoolean(config,previousValue); }
+        }
+        var result=new JsonObject();
+        result.addProperty("directory",directory.toString());
+        return result;
     }
 }

@@ -14,6 +14,10 @@ abstract class ClientTicks {
     private void mcrlPump(boolean tick, CallbackInfo ci) {
         Mcrl.pump((MinecraftClient) (Object) this);
     }
+    @Inject(method = "render", at = @At("RETURN"))
+    private void mcrlRendered(boolean tick, CallbackInfo ci) {
+        Mcrl.afterRender((MinecraftClient) (Object) this);
+    }
 
     @Inject(method = "tick", at = @At("HEAD"), cancellable = true)
     private void mcrlBefore(CallbackInfo ci) {

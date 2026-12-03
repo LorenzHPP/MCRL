@@ -29,11 +29,25 @@ Use `--resume` with the same run and configuration after interruption. Checkpoin
 
 For unattended Windows runs, `python -m mcrl.supervise --run <directory>` starts a local client when needed and retries dropped connections from the last completed update. It accepts the same training configuration and optional `--jdk`, `--runtime`, and `--repair-assets` launcher settings. Restarts begin a fresh episode. Attempts collected since the last optimizer update remain in the replay archive.
 
+## Curriculum and model comparison
+
+The curriculum starts with walking and progresses through single jumps, distance and precision, elevation, turns, combinations, obstacles and procedural layouts. The included catalog contains two training seeds, one validation seed and one test seed per stage. Every catalog entry has a successful witness from the local Minecraft client and a digest of its generated geometry. Promotion defaults to 16 finishes in the most recent 20 attempts at the current stage. The checkpoint stores the current stage, its success window and the random generator state. Use `mcrl.certify --per-split 10` to build a larger catalog in a separate run directory and point the training configuration to its `catalog.json`.
+
+```powershell
+python -m mcrl.supervise --config configs/parkour-curriculum.json --run $run --port 47185 --tick-rate 120
+python -m mcrl.select_model $run --port 47185 --limit 9
+python -m mcrl.transfer $run --port 47185 --output "$run\transfer-79073"
+```
+
+Use an unused run directory for each experiment. `parkour-curriculum.json` runs 8,192 decisions. `parkour-long.json` schedules 102,400 and includes validation-based checkpoint selection after training. The selector ranks checkpoints on the fixed validation starts and evaluates the winner on separate test starts. `mcrl.transfer` compares the frozen final and initial checkpoints, the geometric reference and random controls on additional seeds. Evaluation attempts receive their own replay archives.
+
 ## Controls and observations
 
 The parkour policy chooses six action factors. They control forward/backward, left/right strafe, sprint, jump, sneak, and horizontal camera movement. All factors have a neutral value. Camera increments are 0, −5, +5, −15 and +15 degrees per simulated tick. Auto-jump is disabled. Start placement happens between attempts. Velocity, jumping, gravity and collision response during the attempt come from Minecraft.
 
 Telemetry mode supplies body-relative velocities and accelerations, relative heading, turn rate, ground/sprint/collision flags and two previous commands. Spatial mode adds a 5 × 7 × 3 collision grid, horizontal and downward rays, and four support-edge distances. The optional target vector changes the input shape. The pilot uses spatial observations with the target vector disabled.
+
+Vision mode uses four consecutive 84 × 84 grayscale frames from the first-person framebuffer, a CNN and one game tick per decision. The frames stay in memory while the replay stores the same per-tick actions, poses and reward terms as the other modes. Use `configs/parkour-vision.json` with a CUDA-enabled PyTorch installation. The MLP presets use CPU.
 
 Python computes reward components for each confirmed game tick. Forward progress accrues on a new closest approach to the target. An airborne player must land with actual platform support to receive a jump finish. Falls terminate the episode. The configured tick limit truncates it. The included movement track also supports reaching a goal on foot.
 
@@ -48,6 +62,37 @@ List episodes with SQLite or play a selected attempt directly on its matching lo
 .\.venv\Scripts\python -m pytest -q
 .\.venv\Scripts\python -m mcrl.parkour_validate --output "$env:LOCALAPPDATA\MCRL\runs\parkour-check"
 ```
+
+## Dashboard and Minecraft replay
+
+Start the dashboard with a local run directory, or use **Start…** to select a JSON configuration and a decision budget. The Training tab reads live metrics, the latest trajectory, platform geometry and range sensors. It can pause or resume a run and copy the latest completed optimizer checkpoint. The Models tab compares saved policies on the same starts. To watch a policy, start another Parkour client on the dashboard's watch port.
+
+```powershell
+python -m mcrl.dashboard --run $run --port 47185 --watch-port 47183 --viewer-port 47186
+.\scripts\start-client.ps1 -Discipline parkour -Port 47183
+.\scripts\start-client.ps1 -Discipline replay -Port 47186
+```
+
+In the Replays tab, select one to four attempts with matching course surfaces. The spectator world shows the ghosts together. Use the slider to rewind or advance by individual ticks, or select a playback speed. MP4 export captures the Minecraft framebuffer and requires FFmpeg on PATH.
+
+```powershell
+python -m mcrl.viewer "$run\training.sqlite3"
+python -m mcrl.viewer "$run\training.sqlite3" 90 --port 47186 --video "$run\episode-90.mp4"
+```
+
+### Optional replay editors
+
+The Windows launcher can start a separate spectator profile with [Flashback 0.35.2](https://modrinth.com/mod/flashback/version/nTEOqUP3) or [Replay Mod 1.21-2.6.28](https://modrinth.com/mod/replaymod/version/DKvQ3lQq). Both profiles show the archived poses as server-tracked entities for packet recording. Keep these profiles on their own ports.
+
+```powershell
+.\scripts\start-client.ps1 -Discipline replay -Port 47187 -ReplayAddon flashback
+python -m mcrl.viewer "$run\training.sqlite3" 90 --port 47187 --flashback
+
+.\scripts\start-client.ps1 -Discipline replay -Port 47188 -ReplayAddon replaymod
+python -m mcrl.viewer "$run\training.sqlite3" 90 --port 47188
+```
+
+`--flashback` starts and saves a recording to Flashback's replay folder. With Replay Mod, finish and save the active single-player recording through its normal controls. Both editors record video-ready poses at their own playback clock. Use MCRL's SQLite archive and `mcrl.playback` to verify the original simulation.
 
 ## Iceboat Racing
 

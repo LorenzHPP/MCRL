@@ -257,3 +257,4 @@ local.properties
 *.sqlite3-shm
 *.writer.lock
 *.mp4
+*.mcpr

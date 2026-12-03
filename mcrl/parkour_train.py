@@ -39,21 +39,33 @@ class Metrics(BaseCallback):
         self.directory = directory
         self.episode_reward = 0.
         self.jumps = 0
+        self.started = time.monotonic()
+        self.start_step = None
 
     def _on_step(self):
         info = self.locals["infos"][0]
+        if self.start_step is None:
+            self.start_step = self.num_timesteps-1
         self.episode_reward += sum(info["reward_parts"].values())
         self.jumps += sum(bool(flags & replay.JUMP) for flags in info["events"])
-        if self.num_timesteps % 64 == 0 or info["outcome"]:
+        if self.num_timesteps % 8 == 0 or info["outcome"]:
             save_json(self.directory/"live.json",dict(decisions=self.num_timesteps, tick=info["tick"],
                 action=info["action"],pos=info["pos"],speed=info["speed"],reward=self.episode_reward,
-                jumps=self.jumps,outcome=info["outcome"],stage=info["stage"]))
+                jumps=self.jumps,outcome=info["outcome"],stage=info["stage"],sensors=info["sensors"],
+                observation=info["observation"],decisions_per_second=(self.num_timesteps-self.start_step)/
+                max(.001,time.monotonic()-self.started)))
         if info["outcome"]:
             append(self.directory/"episodes.jsonl",dict(step=self.num_timesteps,ticks=info["tick"],
                     outcome=info["outcome"],reward=self.episode_reward,jumps=self.jumps,stage=info["stage"]))
             self.logger.record_mean("parkour/success",float(info["outcome"]=="finish"))
             self.episode_reward = 0.
             self.jumps = 0
+        pause = self.directory/"pause.request"
+        if pause.exists():
+            paused_at = time.monotonic()
+            while pause.exists():
+                time.sleep(.15)
+            self.started += time.monotonic()-paused_at
         return True
 
 
@@ -78,7 +90,7 @@ def audit(path):
                 bytes_per_1000_decisions=path.stat().st_size*1000/max(1,decisions))
 
 
-def evaluate(agent, model, settings, port, track, count, recorder, courses=None):
+def evaluate(agent, model, settings, port, track, count, recorder, courses=None, seeds=None):
     env = ParkourEnv(settings,port=port,track=track,recorder=recorder)
     env.model = agent
     env.policy_step = getattr(model,"num_timesteps",0)
@@ -88,6 +100,8 @@ def evaluate(agent, model, settings, port, track, count, recorder, courses=None)
             seed = settings["seed"] + (20000 if track==settings["test_track"] else 10000) + i
             if courses:
                 seed = courses[i]["seed"]
+            elif seeds is not None:
+                seed = seeds[i]
             obs,_ = env.reset(options={"map_seed":seed})
             if courses and fingerprint(env.geometry)!=courses[i]["geometry_sha256"]:
                 raise ValueError("Held-out course certificate mismatch")
@@ -104,7 +118,8 @@ def evaluate(agent, model, settings, port, track, count, recorder, courses=None)
                 total += r
                 if done or timeout:
                     break
-            rows.append(dict(seed=seed,outcome=info["outcome"],reward=total,ticks=env.tick))
+            rows.append(dict(seed=seed,geometry_sha256=fingerprint(env.geometry),
+                             outcome=info["outcome"],reward=total,ticks=env.tick))
     finally:
         env.close()
     times = [r["ticks"]/20 for r in rows if r["outcome"]=="finish"]
@@ -150,7 +165,8 @@ def run(settings, directory, port, resume=False):
             if env.curriculum and "curriculum" in model.mcrl:
                 env.curriculum.restore(model.mcrl["curriculum"])
         else:
-            model = ParkourPPO("MlpPolicy",env,seed=settings["seed"],device=settings["device"],
+            policy="CnnPolicy" if settings["mode"]=="vision" else "MlpPolicy"
+            model = ParkourPPO(policy,env,seed=settings["seed"],device=settings["device"],
                                n_steps=settings["rollout"],batch_size=64,verbose=0,
                                tensorboard_log=str(directory/"tb"))
             model.mcrl = dict(manifest,stage=settings["stage"],policy_step=0)
@@ -191,6 +207,9 @@ def run(settings, directory, port, resume=False):
         save_json(directory/"evaluation.json",results)
     finally:
         evaluation_recorder.close()
+    if settings.get("selection_candidates"):
+        from .select_model import select
+        select(directory,port,settings["selection_candidates"])
     print(json.dumps(result,indent=2))
 
 

@@ -55,6 +55,40 @@ CPU remains the default for this MLP. Run `python -m mcrl.device_benchmark <comp
 
 `python -m pytest -q` covers action encoding, body-relative boat observations, reward events, anti-farming, terminal logging, multiblock replay fidelity, checksum failure, single-writer enforcement and PPO optimizer checkpoint recovery. Minecraft timing and trajectory figures above come from separate game runs.
 
+## Curriculum experiment and transfer
+
+A second 8,192-decision run used spatial sensors, the relative target vector, two ticks per decision and the Stage 1 curriculum start. The catalog contains 36 seeds whose reference attempts finished in Minecraft. Each stage has two training seeds, a validation seed and a test seed. The included Stage 9 entries have a single route. Alternate checkpoint ordering and illegal skips are covered by synthetic tests.
+
+| Training stage | Finishes | Falls | Timeouts |
+|---|---:|---:|---:|
+| 1 | 56 | 12 | 16 |
+| 2 | 140 | 84 | 8 |
+| 3 | 1 | 12 | 0 |
+
+Audit confirmed all 16 optimizer checkpoints, 8,192 decisions, 16,281 ticks, 1,155 takeoffs and all 329 terminal attempts. One additional episode stopped at the decision budget. The archive uses 1,998,848 bytes, or 244,000 bytes per 1,000 decisions. Including resets and optimization, the training segment averaged 7.90 decisions/s and 15.70 simulated ticks/s over 1,036.84 seconds.
+
+The final policy finished neither of the two reserved catalog starts on Stage 3. The rule-based reference finished both, in 1.10 s and 1.30 s. The following evaluation used ten additional fixed starts per course and evaluated the frozen final checkpoint. Every attempt was recorded. The Stage 2 course has a one-block gap and a start near the edge. The original pilot test has a two-block gap and a longer approach.
+
+| Course | Initial PPO | Trained PPO | Random | Geometric reference |
+|---|---:|---:|---:|---:|
+| Stage 2 | 0/10 | 10/10 (0.60 s) | 1/10 (0.80 s) | 10/10 (0.70 s) |
+| Stage 3 | 0/10 | 4/10 (3.00 s) | 0/10 | 10/10 (1.14 s) |
+| Pilot test | 0/10 | 0/10 | 0/10 | 10/10 (1.90 s) |
+
+Times are means over successful attempts. The command `python -m mcrl.transfer <run> --output <new-directory> --port <parkour-port>` reproduces the inputs. The archived training episode 90 shows the learned Stage 2 takeoff on tick 1 and the supported landing on tick 12. The results establish repeatable performance on the short jump. Longer approaches and more complex tracks remain open training targets.
+
+The checkpoint selector compared nine policies, including the initial and final policies, on the validation starts from stages 3, 2 and 1. The 2,048-decision checkpoint won after finishing those three starts. It finished the separate Stage 1 and Stage 2 test starts in 0.60 s each and failed the Stage 3 test start. The transfer table reports the 8,192-decision checkpoint.
+
+## Replay durability, rendering and vision
+
+The recorder now commits each confirmed tick to SQLite. A synthetic hard process exit at tick 71 recovered all 71 ticks and marked the open attempt interrupted. A concurrent reader uses a single SQLite snapshot for the episode counters and compressed rows. The live paired benchmark with the durable recorder measured 19.93 decisions/s with recording and 20.04 without, at the requested vanilla tick rate of 120. Airborne pause and playback regression checks still gave maximum trajectory difference 0.0.
+
+The Tk dashboard loaded the 91 original pilot attempts and could load two ghosts, seek backward and play or pause in a dedicated Minecraft world. Native export encoded a 32-frame H.264 recording at 640 × 360 and 20 fps. The same renderer exported the learned jump from episode 90 in 13 frames, including the reset pose.
+
+Replay Mod 1.21-2.6.28 and Flashback 0.35.2 both captured all 13 exact archived positions from episode 90. The test read the recorded game packets and compared their positions against the independent SQLite archive. Replay Mod's development profile emits a ViaVersion warning for an older protocol. The session exported a readable MCPR with protocol 767. Flashback 0.35.2 is pinned for the current Loom 1.10.5 development build. Flashback 0.39.10's static mixin remapping requires a newer Loom. [Replay Mod release](https://modrinth.com/mod/replaymod/version/DKvQ3lQq) · [Flashback release](https://modrinth.com/mod/flashback/version/nTEOqUP3)
+
+The first-person CUDA smoke test consumed four 84 × 84 grayscale frames per observation, checked frame continuity and completed 64 PPO decisions in Minecraft on the RTX 4060. The optimizer changed the CNN weights and a saved checkpoint reloaded with the same deterministic action. This run measures integration and checkpoint fidelity. The longer vision configuration is available for skill training.
+
 ## Implementation references
 
 - The existing loopback bridge retains a client/server tick handshake. [CraftGround tick synchronizer](https://github.com/yhs0602/CraftGround/blob/1b3d12c87f0d7e83dad1692724141884b02441b6/minecraft/mc121/src/main/java/com/kyhsgeekcode/minecraftenv/TickSynchronizer.kt)

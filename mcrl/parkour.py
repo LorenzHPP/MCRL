@@ -1,5 +1,8 @@
 """Vanilla player environment. The policy sees only the selected observation channels."""
 import math
+import base64
+from collections import deque
+from io import BytesIO
 from pathlib import Path
 
 import gymnasium as gym
@@ -104,8 +107,10 @@ class ParkourEnv(gym.Env):
         self.settings = settings or config(DEFAULT)
         self.track = track or self.settings["track"]
         self.mode = self.settings["mode"]
-        if self.mode not in ("spatial","telemetry") or self.settings["ticks"] not in (1,2):
-            raise ValueError("Expected spatial/telemetry and one or two ticks")
+        if self.mode not in ("spatial","telemetry","vision") or self.settings["ticks"] not in (1,2):
+            raise ValueError("Unknown observation mode or tick interval")
+        if self.mode=="vision" and (self.settings["ticks"]!=1 or self.settings["target_vector"]):
+            raise ValueError("Vision uses consecutive single-tick images")
         self.port = port
         self.client = None
         self.recorder = recorder
@@ -115,8 +120,21 @@ class ParkourEnv(gym.Env):
         self.action_space = gym.spaces.MultiDiscrete(DIMS)
         size = 28 + (119 if self.mode == "spatial" else 0) + 3*int(self.settings["target_vector"])
         self.observation_space = gym.spaces.Box(-1,1,(size,),np.float32)
+        if self.mode=="vision":
+            self.images=deque(maxlen=4)
+            self.observation_space=gym.spaces.Box(0,255,(4,84,84),np.uint8)
 
     def observation(self, prev):
+        if self.mode=="vision":
+            from PIL import Image
+            capture=self.client.request("OBSERVE_IMAGE",episode=self.episode)
+            if capture["tick"]!=self.tick: raise BridgeError("Image tick does not match the confirmed step")
+            with Image.open(BytesIO(base64.b64decode(capture["png"],validate=True))) as image:
+                frame=np.asarray(image.convert("L"),dtype=np.uint8)
+            if frame.shape!=(84,84): raise BridgeError("Invalid image dimensions")
+            self.images.append(frame)
+            while len(self.images)<4: self.images.append(frame)
+            return np.stack(self.images)
         f = self.sample
         yaw = f["yaw"]
         theta = math.radians(yaw-self.initial_yaw)
@@ -159,6 +177,7 @@ class ParkourEnv(gym.Env):
         self.sample = s["sample"]
         self.initial_yaw = self.sample["yaw"]
         self.history = [0,0]
+        if self.mode=="vision": self.images.clear()
         self.score = ParkourScore(self.geometry,self.sample,self.settings["reward"])
         self.last_ticks = []
         if self.recorder:
@@ -197,15 +216,21 @@ class ParkourEnv(gym.Env):
                 self.recorder.append(self.decisions,self.policy_step,f,parts,events)
         if outcome != s["end"]:
             raise BridgeError("Parkour termination disagrees with game")
+        episode_id=self.recorder.episode if self.recorder else None
         if self.recorder and outcome:
             self.recorder.end(outcome)
         if self.curriculum and outcome:
-            self.curriculum.record(outcome=="finish")
+            promoted=self.curriculum.record(outcome=="finish")
+            if promoted and self.recorder:
+                self.recorder.mark(episode_id,f"reached_stage_{self.curriculum.stage}")
         self.history = [self.history[-1],code]
         info = dict(tick=self.tick,outcome=outcome,pos=f["pos"],speed=float(np.linalg.norm(f["vel"]))*20,
                     reward_parts=totals,action=code,events=[row[2] for row in self.last_ticks],
                     stage=self.geometry.get("stage",self.settings["stage"]))
-        return self.observation(prev),sum(totals.values()),outcome in ("finish","fall","invalid"),outcome=="timeout",info
+        obs = self.observation(prev)
+        info["sensors"] = {k:f[k] for k in ("grid","rays","edges","yaw","ground","support") if k in f}
+        info["observation"] = dict(shape=list(obs.shape),mean_intensity=float(obs.mean())) if self.mode=="vision" else obs.tolist()
+        return obs,sum(totals.values()),outcome in ("finish","fall","invalid"),outcome=="timeout",info
 
     def close(self):
         if self.recorder:

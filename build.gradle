@@ -5,10 +5,28 @@ plugins {
 group = 'io.github.lorenzhpp'
 version = '0.1.0'
 repositories { mavenCentral() }
+def viewerAddon = providers.gradleProperty('mcrlViewerAddon').getOrElse('none')
+if (!(viewerAddon in ['none','flashback','replaymod'])) throw new GradleException('Unknown replay add-on')
+if (viewerAddon != 'none' && providers.gradleProperty('discipline').getOrElse('iceboat') != 'replay') {
+    throw new GradleException('External replay add-ons require the spectator profile')
+}
+if (viewerAddon != 'none') {
+    repositories {
+        exclusiveContent {
+            forRepository { maven { url = 'https://api.modrinth.com/maven' } }
+            filter { includeGroup 'maven.modrinth' }
+        }
+    }
+}
 dependencies {
     minecraft 'com.mojang:minecraft:1.21.1'
     mappings 'net.fabricmc:yarn:1.21.1+build.3:v2'
     modImplementation 'net.fabricmc:fabric-loader:0.16.14'
+    if (viewerAddon != 'none') {
+        modLocalRuntime 'net.fabricmc.fabric-api:fabric-api:0.116.18+1.21.1'
+        def artifact = viewerAddon == 'flashback' ? 'flashback:nTEOqUP3' : 'replaymod:DKvQ3lQq'
+        modLocalRuntime "maven.modrinth:${artifact}"
+    }
 }
 java { toolchain.languageVersion = JavaLanguageVersion.of(21) }
 if (providers.gradleProperty('mcrlSourceDir').isPresent()) {

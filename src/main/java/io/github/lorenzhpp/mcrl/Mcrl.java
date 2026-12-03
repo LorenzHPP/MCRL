@@ -38,6 +38,7 @@ public final class Mcrl implements ClientModInitializer {
     private static UUID mounted;
     private static CompletableFuture<UUID> spawn;
     private static Bridge.Request pending;
+    private static Bridge.Request pendingImage;
     private static JsonArray frames = new JsonArray();
     private static String end = "";
     private static long deadline;
@@ -115,8 +116,10 @@ public final class Mcrl implements ClientModInitializer {
                 if (!ready(mc)) throw new IllegalStateException("Local viewer world unavailable");
                 switch (op) {
                     case "VIEW_LOAD" -> Viewer.load(mc,job);
-                    case "VIEW_FRAME" -> job.response().complete(Viewer.frame(mc,body.getAsJsonArray("actors")));
+                    case "VIEW_FRAME" -> Viewer.display(mc,job);
+                    case "VIEW_ACTORS" -> job.response().complete(Viewer.visibleActors(mc,body.getAsJsonArray("ids")));
                     case "VIEW_CAPTURE" -> job.response().complete(Viewer.capture(mc,640,360));
+                    case "VIEW_FLASHBACK" -> job.response().complete(Viewer.flashback(body.get("start").getAsBoolean()));
                     default -> throw new IllegalArgumentException("Unknown viewer operation");
                 }
                 return;
@@ -153,7 +156,12 @@ public final class Mcrl implements ClientModInitializer {
                     reachedPlatform = 0;
                     if (PARKOUR) fallY = layout.geometry().get("floor").getAsInt()-2;
                     resetSeed = seed;
-                    spatial = !body.has("mode") || body.get("mode").getAsString().equals("spatial");
+                    String mode = body.has("mode") ? body.get("mode").getAsString() : "spatial";
+                    spatial = mode.equals("spatial") || mode.equals("vision");
+                    if (PARKOUR) {
+                        mc.options.hudHidden=mode.equals("vision");
+                        if (mode.equals("vision")) mc.options.setPerspective(net.minecraft.client.option.Perspective.FIRST_PERSON);
+                    }
                     limit = maxTicks;
                     episode++;
                     stableTicks = 0;
@@ -183,6 +191,11 @@ public final class Mcrl implements ClientModInitializer {
                 throw new IllegalStateException("Reset required or stale episode");
             switch (op) {
                 case "OBSERVE", "GET_STATS" -> job.response().complete(state(mc));
+                case "OBSERVE_IMAGE" -> {
+                    if (!PARKOUR || !locked || clientTicks!=serverTicks || clientTicks!=target)
+                        throw new IllegalStateException("Frame capture requires a frozen player");
+                    pendingImage=job;
+                }
                 case "SET_ACTION" -> {
                     action = readAction(body);
                     job.response().complete(state(mc));
@@ -209,6 +222,19 @@ public final class Mcrl implements ClientModInitializer {
         int value = body.get("action").getAsInt();
         if (value < 0 || value > (PARKOUR ? 639 : 8)) throw new IllegalArgumentException("Invalid action");
         return value;
+    }
+
+    public static synchronized void afterRender(MinecraftClient mc) {
+        if (pendingImage==null) return;
+        try {
+            var result=Viewer.capture(mc,84,84);
+            result.addProperty("tick",clientTicks);
+            pendingImage.response().complete(result);
+        } catch (Exception ex) {
+            pendingImage.response().complete(Bridge.error(ex.toString()));
+        } finally {
+            pendingImage=null;
+        }
     }
 
     private static void finishReset(MinecraftClient mc) {

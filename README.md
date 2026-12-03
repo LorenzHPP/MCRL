@@ -45,7 +45,7 @@ Use an unused run directory for each experiment. `parkour-curriculum.json` runs 
 
 The parkour policy chooses six action factors. They control forward/backward, left/right strafe, sprint, jump, sneak, and horizontal camera movement. All factors have a neutral value. Camera increments are 0, −5, +5, −15 and +15 degrees per simulated tick. Auto-jump is disabled. Start placement happens between attempts. Velocity, jumping, gravity and collision response during the attempt come from Minecraft.
 
-Telemetry mode supplies body-relative velocities and accelerations, relative heading, turn rate, ground/sprint/collision flags and two previous commands. Spatial mode adds a 5 × 7 × 3 collision grid, horizontal and downward rays, and four support-edge distances. The optional target vector changes the input shape. The pilot uses spatial observations with the target vector disabled.
+Telemetry mode supplies body-relative velocities and accelerations, relative heading, turn rate, ground/sprint/collision flags and two previous commands. Spatial mode adds a 5 × 7 × 3 collision grid, horizontal and downward rays, and four support-edge distances. All shipped spatial presets use 147 inputs and leave navigation to these local sensors. Earlier 150-input checkpoints with a relative target vector require their original run configuration. Course coordinates are used internally for scoring and replay.
 
 Vision mode uses four consecutive 84 × 84 grayscale frames from the first-person framebuffer, a CNN and one game tick per decision. The frames stay in memory while the replay stores the same per-tick actions, poses and reward terms as the other modes. Use `configs/parkour-vision.json` with a CUDA-enabled PyTorch installation. The MLP presets use CPU.
 

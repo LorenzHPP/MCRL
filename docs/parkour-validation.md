@@ -57,7 +57,7 @@ CPU remains the default for this MLP. Run `python -m mcrl.device_benchmark <comp
 
 ## Curriculum experiment and transfer
 
-A second 8,192-decision run used spatial sensors, the relative target vector, two ticks per decision and the Stage 1 curriculum start. The catalog contains 36 seeds whose reference attempts finished in Minecraft. Each stage has two training seeds, a validation seed and a test seed. The included Stage 9 entries have a single route. Alternate checkpoint ordering and illegal skips are covered by synthetic tests.
+A second 8,192-decision run used spatial sensors, the relative target vector, two ticks per decision and the Stage 1 curriculum start. Those results describe the original 150-input experiment. Its run manifest and the configuration at commit `606fe31` preserve the settings. The current curriculum and long-run presets use 147 inputs with the target vector disabled. The catalog contains 36 seeds whose reference attempts finished in Minecraft. Each stage has two training seeds, a validation seed and a test seed. The included Stage 9 entries have a single route. Alternate checkpoint ordering and illegal skips are covered by synthetic tests.
 
 | Training stage | Finishes | Falls | Timeouts |
 |---|---:|---:|---:|

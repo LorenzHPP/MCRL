@@ -17,6 +17,23 @@ def test_actions_round_trip():
         assert tuple(unpack(pack(action))) == action
 
 
+@pytest.mark.parametrize("filename", ["parkour-pilot.json", "parkour-curriculum.json", "parkour-long.json"])
+def test_spatial_presets_use_local_sensors_without_target_hint(filename):
+    from mcrl.parkour import ParkourEnv
+
+    settings = config(DEFAULT.with_name(filename))
+    assert settings["target_vector"] is False
+    env = ParkourEnv(settings)
+    env.initial_yaw = 0.
+    env.history = [0, 0]
+    env.sample = frame(grid="0"*105, rays=[6.]*10, edges=[4.]*4)
+    first = env.observation(env.sample)
+    shifted = {**env.sample, "pos": [512., 227., -512.]}
+    env.sample = shifted
+    assert first.shape == env.observation_space.shape == (147,)
+    np.testing.assert_array_equal(env.observation(shifted), first)
+
+
 def test_landing_requires_support_and_progress_is_not_repeatable():
     layout = dict(platforms=[[0,196,0,2,196,3],[0,196,6,2,196,9]],movement=False,floor=196)
     score = ParkourScore(layout,frame(),config(DEFAULT)["reward"])

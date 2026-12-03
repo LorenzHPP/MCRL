@@ -45,7 +45,8 @@ public final class Mcrl implements ClientModInitializer {
     private static UUID mounted;
     private static CompletableFuture<UUID> spawn;
     private static Bridge.Request pending;
-    private static Bridge.Request pendingImage;
+    private record ImageCapture(Bridge.Request job,JsonObject fields,int width,int height) {}
+    private static ImageCapture pendingImage;
     private static JsonArray frames = new JsonArray();
     private static String end = "";
     private static long deadline;
@@ -208,7 +209,9 @@ public final class Mcrl implements ClientModInitializer {
                 case "OBSERVE_IMAGE" -> {
                     if (!PARKOUR || !locked || clientTicks!=serverTicks || clientTicks!=target)
                         throw new IllegalStateException("Frame capture requires a frozen player");
-                    pendingImage=job;
+                    var fields=new JsonObject();
+                    fields.addProperty("tick",clientTicks);
+                    pendingImage=new ImageCapture(job,fields,84,84);
                 }
                 case "SET_ACTION" -> {
                     action = readAction(body);
@@ -238,14 +241,18 @@ public final class Mcrl implements ClientModInitializer {
         return value;
     }
 
+    static void captureReplayFrame(Bridge.Request job,JsonObject fields) {
+        pendingImage=new ImageCapture(job,fields,640,360);
+    }
+
     public static synchronized void afterRender(MinecraftClient mc) {
         if (pendingImage==null) return;
         try {
-            var result=Viewer.capture(mc,84,84);
-            result.addProperty("tick",clientTicks);
-            pendingImage.response().complete(result);
+            var result=Viewer.capture(mc,pendingImage.width(),pendingImage.height());
+            pendingImage.fields().add("png",result.get("png"));
+            pendingImage.job().response().complete(pendingImage.fields());
         } catch (Exception ex) {
-            pendingImage.response().complete(Bridge.error(ex.toString()));
+            pendingImage.job().response().complete(Bridge.error(ex.toString()));
         } finally {
             pendingImage=null;
         }

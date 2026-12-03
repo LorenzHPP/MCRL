@@ -23,6 +23,7 @@
       <select id="archive"></select>
       <label class="field-label" for="filter">Versuche filtern</label>
       <input id="filter" type="search" placeholder="Strecke, Nummer, Ergebnis">
+      <p class="hint ghost-hint">Kästchen markieren, um Versuche zu vergleichen.</p>
       <div id="episodes" class="episode-list"></div>
       <button type="button" id="more" class="text-button" hidden>Weitere Versuche</button>
     </aside>
@@ -34,6 +35,7 @@
           <button type="button" id="map" aria-pressed="false">Trajektorie</button>
         </div>
       </header>
+      <div id="ghosts" class="ghosts" aria-label="Synchronisierte Versuche" hidden></div>
       <div class="monitor" id="monitor">
         <canvas id="trajectory" width="960" height="540" aria-label="Aufgezeichnete Bewegung und Kursgeometrie"></canvas>
         <img id="frame" hidden alt="Minecraft-Frame des ausgewählten Replay-Ticks">
@@ -50,9 +52,14 @@
             <output id="clock">00:00.00</output>
             <span id="total" class="muted">/ 00:00.00</span>
           </div>
-          <label class="speed-label" for="speed">Vorschautempo
-            <select id="speed"><option value=".25">0,25×</option><option value=".5">0,5×</option><option value="1" selected>1×</option><option value="2">2×</option></select>
-          </label>
+          <div class="transport-settings">
+            <label class="speed-label" for="speed">Tempo
+              <select id="speed"><option value=".25">0,25×</option><option value=".5">0,5×</option><option value="1" selected>1×</option><option value="2">2×</option></select>
+            </label>
+            <label class="speed-label" for="frameRate">FPS
+              <select id="frameRate"><option value="60" selected>60</option><option value="30">30</option><option value="20">20</option></select>
+            </label>
+          </div>
         </div>
         <div class="timeline-ruler" id="ruler" aria-hidden="true"></div>
         <div class="lane">
@@ -70,7 +77,7 @@
           </div>
           <output id="duration"></output>
         </div>
-        <div class="legend"><span><i class="takeoff"></i> Absprung</span><span><i class="landing"></i> Landung</span><span><i class="finish"></i> Ziel</span></div>
+        <div class="legend"><span><i class="takeoff"></i> Absprung</span><span><i class="landing"></i> Landung</span><span><i class="finish"></i> Ziel</span><span id="eventSource" hidden>Marker vom Hauptversuch</span></div>
       </div>
       <div class="export-status" id="exportStatus" hidden>
         <output id="exportMessage"></output><a id="download" href="#" hidden>Clip herunterladen</a>

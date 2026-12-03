@@ -4,8 +4,8 @@ from io import BytesIO
 from PIL import Image
 import pytest
 
-from mcrl.studio import scene
-from mcrl.viewer import Viewer
+from mcrl.studio import scene, selection
+from mcrl.viewer import Viewer, actor_poses, frame_count
 
 
 def png(size):
@@ -32,3 +32,21 @@ def test_viewer_rejects_reversed_or_out_of_range_trim(tmp_path):
         viewer.export(tmp_path/"bad.mp4",9,6)
     with pytest.raises(ValueError,match="Clip bounds"):
         viewer.export(tmp_path/"bad.mp4",0,13)
+
+
+def test_replay_interpolates_shortest_turn_and_holds_a_finished_ghost():
+    header=dict(discipline="parkour",start=dict(pos=[0,196,0],yaw=179,pitch=0,action=0))
+    frames=[dict(pos=[1,197,2],yaw=-179,pitch=4,action=64)]
+    middle=actor_poses(header,frames,.5,90,color=1,labels=True)[0]
+    assert middle["pose"]==[.5,196.5,1,180,2]
+    assert middle["label"]=="#90" and middle["color"]==1 and middle["show_label"]
+    assert not middle["sneak"]
+    finished=actor_poses(header,frames,12,90)[0]
+    assert finished["pose"]==[1,197,2,-179,4] and finished["sneak"]
+
+
+def test_export_rates_preserve_inclusive_clip_length_and_selection_order():
+    assert [frame_count(2,9,rate) for rate in (20,30,60)]==[8,12,24]
+    assert selection({"episodes":[90,92,91]})==(90,92,91)
+    with pytest.raises(ValueError,match="einmal"):
+        selection({"episodes":[90,90]})

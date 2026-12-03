@@ -3,6 +3,7 @@ import argparse
 import base64
 import binascii
 from functools import lru_cache, partial
+import hashlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from io import BytesIO
 import json
@@ -17,7 +18,7 @@ from PIL import Image, UnidentifiedImageError
 
 from . import replay
 from .bridge import BridgeError
-from .viewer import Viewer, catalog
+from .viewer import VIDEO_FRAME_RATES, Viewer, catalog, course_surface, frame_count, load_runs
 
 
 WEB = Path(__file__).with_name("studio_web")
@@ -32,6 +33,18 @@ def integer(value, low, high, label):
     if type(value) is not int or not low <= value <= high:
         raise ValueError(f"{label} muss zwischen {low} und {high} liegen.")
     return value
+
+
+def selection(body):
+    values = body.get("episodes")
+    if values is None:
+        values = [body.get("episode")]
+    if not isinstance(values,list) or not 1<=len(values)<=4:
+        raise ValueError("Wähle ein bis vier Versuche.")
+    episodes = tuple(integer(value,1,2**53-1,"Versuch") for value in values)
+    if len(set(episodes))!=len(episodes):
+        raise ValueError("Ein Versuch kann nur einmal ausgewählt werden.")
+    return episodes
 
 
 @lru_cache(maxsize=8)
@@ -92,6 +105,7 @@ class Studio:
                                action=frame["action"],reward=sum(frame["parts"].values())))
         return dict(id=episode,track=header["track"],discipline=header["discipline"],
                     stage=header.get("stage"),outcome=outcome,geometry=header["geometry"],
+                    surface=hashlib.sha256(replay.canonical(course_surface(header["geometry"])).encode()).hexdigest(),
                     model=header.get("model"),frames=points)
 
     def close(self):
@@ -99,11 +113,11 @@ class Studio:
             self.viewer.close()
         self.viewer = self.key = self.look = None
 
-    def prepare(self,index,episode,look):
-        if self.key!=(index, episode):
+    def prepare(self,index,episodes,look):
+        if self.key!=(index,episodes):
             self.close()
-            self.viewer = Viewer(self.archive(index),[episode],self.port,show_start=False)
-            self.key = (index,episode)
+            self.viewer = Viewer(self.archive(index),episodes,self.port,show_start=False)
+            self.key = (index,episodes)
         if self.look!=look:
             self.look_status = self.viewer.client.request("VIEW_STYLE", **look)
             self.look = look
@@ -111,12 +125,16 @@ class Studio:
 
     def frame(self,body):
         look = scene(body["scene"])
+        episodes = selection(body)
         if not self.render_lock.acquire(blocking=False):
             raise RuntimeError("Der Minecraft-Renderer ist beschäftigt.")
         try:
-            viewer = self.prepare(body["archive"],body["episode"],look)
-            viewer.seek(integer(body["tick"],0,viewer.length,"Tick"))
-            return viewer.capture(),self.look_status
+            viewer = self.prepare(body["archive"],episodes,look)
+            tick = body["tick"]
+            if type(tick) not in (int,float) or not 0<=tick<=viewer.length:
+                raise ValueError("Der Bildzeitpunkt liegt außerhalb der ausgewählten Versuche.")
+            image = viewer.capture(tick)
+            return image,dict(self.look_status,ghosts=len(episodes))
         except (ConnectionError, OSError) as error:
             self.close()
             raise RuntimeError(f"Der Minecraft-Zuschauer auf Port {self.port} antwortet gerade nicht.") from error
@@ -130,32 +148,37 @@ class Studio:
         if not shutil.which("ffmpeg"):
             raise RuntimeError("Für MP4-Export muss FFmpeg im PATH verfügbar sein.")
         look = scene(body["scene"])
-        index,episode = body["archive"],body["episode"]
-        end_tick = len(self.episode(index,episode)["frames"])-1
+        index,episodes = body["archive"],selection(body)
+        runs = load_runs(self.archive(index),episodes)
+        end_tick = max(len(frames) for _,_,frames in runs)
         start = integer(body["start"],0,end_tick,"Clip-Start")
         end = integer(body["end"],start,end_tick,"Clip-Ende")
+        fps = body.get("fps",60)
+        if type(fps) is not int or fps not in VIDEO_FRAME_RATES:
+            raise ValueError("Wähle 20, 30 oder 60 FPS.")
         with self.job_lock:
             if any(job["state"]=="rendering" for job in self.jobs.values()):
                 raise RuntimeError("Ein Export läuft bereits.")
             if len(self.jobs)>=20:
                 self.jobs.pop(next(iter(self.jobs)))
             ident = uuid.uuid4().hex[:12]
-            name = f"replay-{episode}-{start}-{end}-{ident}.mp4"
-            self.jobs[ident] = dict(state="rendering",frames=0,total=end-start+1,file=name)
-        threading.Thread(target=self.render_clip,args=(ident,index,episode,look,start,end,name),
+            name = f"replay-{'-'.join(map(str,episodes))}-{start}-{end}-{fps}fps-{ident}.mp4"
+            self.jobs[ident] = dict(state="rendering",frames=0,total=frame_count(start,end,fps),
+                                    fps=fps,ghosts=len(episodes),file=name)
+        threading.Thread(target=self.render_clip,args=(ident,index,episodes,look,start,end,fps,name),
                          daemon=True).start()
         return ident
 
-    def render_clip(self,ident,index,episode,look,start,end,name):
+    def render_clip(self,ident,index,episodes,look,start,end,fps,name):
         def update(**fields):
             with self.job_lock:
                 self.jobs[ident].update(fields)
         try:
             self.output.mkdir(parents=True,exist_ok=True)
             with self.render_lock:
-                viewer = self.prepare(index,episode,look)
+                viewer = self.prepare(index,episodes,look)
                 try:
-                    viewer.export(self.output/name,start,end,lambda count: update(frames=count))
+                    viewer.export(self.output/name,start,end,lambda count: update(frames=count),fps=fps)
                 except (ConnectionError, OSError, BridgeError):
                     self.close()
                     raise
@@ -255,6 +278,7 @@ class Handler(BaseHTTPRequestHandler):
                 self.send(image,"image/png",extra={
                     "X-MCRL-Iris":str(int(status["iris"])),
                     "X-MCRL-Shaders":str(int(status["shaders_active"])),
+                    "X-MCRL-Ghosts":str(status["ghosts"]),
                 })
             elif self.path=="/api/export":
                 self.send_json({"id":self.studio.export(body)},202)

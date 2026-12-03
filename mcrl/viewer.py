@@ -2,6 +2,7 @@
 import argparse
 import base64
 import json
+import math
 from pathlib import Path
 import shutil
 import sqlite3
@@ -10,6 +11,52 @@ import time
 
 from .bridge import Client
 from .replay import read_episode
+
+TICKS_PER_SECOND = 20
+VIDEO_FRAME_RATES = (20,30,60)
+
+
+def course_surface(geometry):
+    return {key:value for key,value in geometry.items() if key not in ("start","name")}
+
+
+def load_runs(archive,episodes):
+    if not 1<=len(episodes)<=4 or len(set(episodes))!=len(episodes):
+        raise ValueError("Wähle ein bis vier verschiedene Versuche.")
+    with sqlite3.connect(Path(archive).resolve().as_uri()+"?mode=ro",uri=True) as db:
+        runs = [read_episode(db,int(episode)) for episode in episodes]
+    surface = course_surface(runs[0][0]["geometry"])
+    if any(course_surface(header["geometry"])!=surface for header,_,_ in runs[1:]):
+        raise ValueError("Ghosts brauchen dieselbe Streckengeometrie.")
+    return runs
+
+
+def frame_count(start,end,fps):
+    return math.ceil((end-start+1)*fps/TICKS_PER_SECOND)
+
+
+def interpolated_pose(left,right,amount):
+    return [a+(b-a)*amount for a,b in zip(left[:3],right[:3])] + [
+        a+((b-a+180)%360-180)*amount for a,b in zip(left[3:5],right[3:5])
+    ]
+
+
+def actor_poses(header,frames,tick,episode,*,color=0,labels=False):
+    tick = min(tick,len(frames))
+    lower = int(tick)
+    left = frames[lower-1] if lower else header["start"]
+    amount = tick-lower
+    right = frames[lower] if amount else left
+    pose = interpolated_pose([*left["pos"],left["yaw"],left["pitch"]],
+                             [*right["pos"],right["yaw"],right["pitch"]],amount)
+    boat = header["discipline"]=="iceboat"
+    style = dict(label=f"#{episode}",color=color)
+    actors = [dict(boat=boat,pose=pose,sneak=not boat and bool(left["action"] & 64),
+                   show_label=labels and not boat,**style)]
+    if boat:
+        actors.append(dict(boat=False,pose=interpolated_pose(left["rider"],right["rider"],amount),
+                           show_label=labels,**style))
+    return actors
 
 
 def catalog(archive, after=0):
@@ -21,15 +68,9 @@ def catalog(archive, after=0):
 
 class Viewer:
     def __init__(self,archive,episodes,port=47186,*,show_start=True):
-        if not 1<=len(episodes)<=4:
-            raise ValueError("Select one to four episodes")
-        with sqlite3.connect(Path(archive).resolve().as_uri()+"?mode=ro",uri=True) as db:
-            self.runs = [read_episode(db,int(i)) for i in episodes]
+        self.episodes = list(episodes)
+        self.runs = load_runs(archive,self.episodes)
         geometry = self.runs[0][0]["geometry"]
-        def surfaces(g):
-            return {k:v for k,v in g.items() if k not in ("start","name")}
-        if any(surfaces(h["geometry"])!=surfaces(geometry) for h,_,_ in self.runs):
-            raise ValueError("Ghosts must share course geometry")
         self.length = max(len(frames) for _,_,frames in self.runs)
         self.client = Client(port)
         try:
@@ -43,45 +84,46 @@ class Viewer:
             self.close()
             raise
 
-    def seek(self,tick):
+    def frame(self,tick,*,capture=False):
         if not 0<=tick<=self.length:
             raise ValueError("Tick outside this replay")
         actors = []
-        for header,_,frames in self.runs:
-            f = frames[min(tick,len(frames))-1] if tick and frames else header["start"]
-            boat = header["discipline"]=="iceboat"
-            actors.append(dict(boat=boat,pose=[*f["pos"],f["yaw"],f["pitch"]],
-                               sneak=not boat and bool(f["action"] & 64)))
-            if boat:
-                actors.append(dict(boat=False,pose=f["rider"][:5]))
-        result = self.client.request("VIEW_FRAME",actors=actors)
+        for color,(episode,(header,_,frames)) in enumerate(zip(self.episodes,self.runs)):
+            actors.extend(actor_poses(header,frames,tick,episode,color=color,labels=len(self.runs)>1))
+        result = self.client.request("VIEW_FRAME",actors=actors,capture=capture)
         if result["actors"]!=len(actors):
             raise RuntimeError("Ghost count differs from the selected episodes")
-        return result.get("ids",[])
+        return result
 
-    def export(self,output,start=0,end=None,on_frame=None):
+    def seek(self,tick):
+        return self.frame(tick).get("ids",[])
+
+    def export(self,output,start=0,end=None,on_frame=None,*,fps=TICKS_PER_SECOND):
         output = Path(output)
         end = self.length if end is None else end
-        if not 0<=start<=end<=self.length:
+        if type(start) is not int or type(end) is not int or not 0<=start<=end<=self.length:
             raise ValueError("Clip bounds are outside this replay")
+        if fps not in VIDEO_FRAME_RATES:
+            raise ValueError("Wähle 20, 30 oder 60 FPS.")
         if output.suffix.lower()!=".mp4" or output.exists():
             raise ValueError("Choose a new .mp4 output file")
         ffmpeg = shutil.which("ffmpeg")
         if not ffmpeg:
             raise RuntimeError("FFmpeg is required for video export")
-        cmd = [ffmpeg,"-hide_banner","-loglevel","error","-n","-f","image2pipe","-framerate","20",
-               "-vcodec","png","-i","pipe:0","-c:v","libx264","-pix_fmt","yuv420p",
+        cmd = [ffmpeg,"-hide_banner","-loglevel","error","-n","-f","image2pipe","-framerate",str(fps),
+               "-vcodec","png","-i","pipe:0","-c:v","libx264","-crf","18","-pix_fmt","yuv420p",
                "-movflags","+faststart",str(output)]
         process = subprocess.Popen(cmd,stdin=subprocess.PIPE)
+        total = frame_count(start,end,fps)
         try:
             self.seek(start)
             # The first render of a freshly loaded course can require chunk mesh uploads.
             time.sleep(.8)
-            for tick in range(start,end+1):
-                self.seek(tick)
-                process.stdin.write(self.capture())
+            for index in range(total):
+                tick = min(end,start+index*TICKS_PER_SECOND/fps)
+                process.stdin.write(self.capture(tick))
                 if on_frame is not None:
-                    on_frame(tick-start+1)
+                    on_frame(index+1)
             process.stdin.close()
             if process.wait()!=0:
                 raise RuntimeError("FFmpeg failed to encode the replay")
@@ -89,10 +131,12 @@ class Viewer:
             if process.poll() is None:
                 process.kill()
                 process.wait()
-        return dict(frames=end-start+1,fps=20,path=str(output))
+        return dict(frames=total,fps=fps,path=str(output))
 
-    def capture(self):
-        response = self.client.request("VIEW_CAPTURE")
+    def capture(self,tick=None):
+        response = self.frame(tick,capture=True) if tick is not None else {}
+        if "png" not in response:
+            response = self.client.request("VIEW_CAPTURE")
         return base64.b64decode(response["png"],validate=True)
 
     def play(self,speed=1.):
@@ -100,7 +144,7 @@ class Viewer:
             raise ValueError("Playback speed must be positive")
         start = time.monotonic()
         for tick in range(self.length+1):
-            time.sleep(max(0,start+tick/(20*speed)-time.monotonic()))
+            time.sleep(max(0,start+tick/(TICKS_PER_SECOND*speed)-time.monotonic()))
             self.seek(tick)
 
     def record_flashback(self,speed):
@@ -134,6 +178,7 @@ if __name__=="__main__":
     export = parser.add_mutually_exclusive_group()
     export.add_argument("--video",type=Path)
     export.add_argument("--flashback",action="store_true",help="Save an editable Flashback recording in the viewer profile")
+    parser.add_argument("--fps",type=int,choices=VIDEO_FRAME_RATES,default=TICKS_PER_SECOND)
     parser.add_argument("--speed",type=float,default=1.)
     args = parser.parse_args()
     if not args.episodes:
@@ -145,7 +190,7 @@ if __name__=="__main__":
         viewer = Viewer(args.archive,args.episodes,args.port,show_start=not args.flashback)
         try:
             if args.video:
-                print(json.dumps(viewer.export(args.video)))
+                print(json.dumps(viewer.export(args.video,fps=args.fps)))
             elif args.flashback:
                 print(viewer.record_flashback(args.speed))
             else:

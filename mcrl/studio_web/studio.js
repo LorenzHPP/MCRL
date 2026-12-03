@@ -2,6 +2,7 @@
 
 const $ = (id) => document.getElementById(id);
 const fps = 20;
+const ghostColors = ["#b2f871","#79bafa","#ffa46b","#d3a6ff"];
 const outcomes = {
   finish: "Ziel erreicht", fall: "Sturz", timeout: "Zeitlimit", invalid: "Ungültig",
   interrupted: "Unterbrochen", budget: "Trainingsende", open: "Läuft noch",
@@ -9,7 +10,7 @@ const outcomes = {
 };
 const defaultLook = {time: 6000, shot: "follow", shaders: null, skin: null, slim: false};
 const state = {
-  archives: [], archive: 0, rows: [], clip: null, tick: 0, start: 0, end: 0,
+  archives: [], archive: 0, rows: [], clip: null, clips: [], tick: 0, start: 0, end: 0, videoFps: 60,
   look: {...defaultLook}, skinName: "", native: true, playing: false, exporting: false,
   visible: 150, selection: 0, generation: 0, wantedFrame: 0, requesting: false,
   frameUrl: null,
@@ -37,13 +38,13 @@ function notice(message = "") {
 }
 
 function clock(tick) {
-  const hundredths = tick * 5;
+  const hundredths = Math.round(tick * 5);
   return [Math.floor(hundredths / 6000), Math.floor(hundredths / 100) % 60]
     .map((value) => String(value).padStart(2, "0")).join(":") +
     "." + String(hundredths % 100).padStart(2, "0");
 }
 
-const last = () => (state.clip?.frames.length ?? 1) - 1;
+const last = () => Math.max(0,...state.clips.map(({frames})=>frames.length-1));
 const percent = (tick) => last() ? 100 * tick / last() : 0;
 const clamp = (value, low, high) => Math.min(high, Math.max(low, value));
 const text = (tag, value, className) => {
@@ -61,7 +62,7 @@ function save() {
   if (!state.clip) return;
   try {
     localStorage.setItem(preferenceKey(), JSON.stringify({
-      look: state.look, skinName: state.skinName, start: state.start, end: state.end,
+      look: state.look, skinName: state.skinName, start: state.start, end: state.end, videoFps: state.videoFps,
     }));
   } catch { /* The editor still works for the current browser session. */ }
 }
@@ -73,6 +74,7 @@ function restore() {
   state.skinName = saved.skinName || "";
   state.start = clamp(Math.round(saved.start ?? 0), 0, last());
   state.end = clamp(Math.round(saved.end ?? last()), state.start, last());
+  state.videoFps = [20,30,60].includes(saved.videoFps) ? saved.videoFps : 60;
 }
 
 function library() {
@@ -94,8 +96,17 @@ function library() {
     detail.append(result, text("span", `${(ticks/fps).toFixed(2)} s`));
     button.append(heading, detail);
     button.addEventListener("click", () => selectEpisode(id));
-    return button;
+    const rowElement = text("div", "", "episode-row");
+    const toggle = document.createElement("input");
+    toggle.type = "checkbox";
+    toggle.className = "episode-toggle";
+    toggle.dataset.id = id;
+    toggle.setAttribute("aria-label", `Versuch ${id} als Ghost auswählen`);
+    toggle.addEventListener("change", ()=>queueGhost(id,toggle.checked));
+    rowElement.append(button,toggle);
+    return rowElement;
   }));
+  updateLibrarySelection();
   if (!rows.length) $("episodes").append(text("p", "Keine passenden Versuche", "muted"));
   $("more").hidden = rows.length <= state.visible;
 }
@@ -107,6 +118,8 @@ async function loadArchive(index, preferred) {
   state.generation++;
   state.visible = 150;
   state.clip = null;
+  state.clips = [];
+  $("ghosts").hidden = true;
   $("frame").hidden = true;
   $("export").disabled = true;
   $("filter").value = "";
@@ -134,17 +147,9 @@ async function selectEpisode(id) {
     const clip = await json(`/api/episode?archive=${state.archive}&id=${id}`);
     if (selection !== state.selection) return;
     state.clip = clip;
+    state.clips = [clip];
     restore();
-    $("clipTitle").textContent = `${clip.track} · Versuch ${clip.id}`;
-    const discipline = clip.discipline === "iceboat" ? "Iceboat" : "Parkour";
-    $("clipMeta").textContent = `${discipline} / ${outcomes[clip.outcome] || clip.outcome}`;
-    $("clipMeta").title = clip.model || discipline;
-    $("total").textContent = `/ ${clock(last())}`;
-    $("seek").max = last();
-    $("cutIn").max = $("cutOut").max = last() / fps;
-    for (const button of $("episodes").querySelectorAll(".episode")) {
-      button.setAttribute("aria-current", String(Number(button.dataset.id) === id));
-    }
+    updateSelection();
     const active = $("episodes").querySelector('[aria-current="true"]');
     if (active) {
       const list = $("episodes");
@@ -153,14 +158,6 @@ async function selectEpisode(id) {
         list.scrollTop += distance-Math.max(0,(list.clientHeight-active.offsetHeight)/2);
       }
     }
-    $("ruler").replaceChildren(...Array.from({length: 5}, (_, i) =>
-      text("span", clock(Math.round(last() * i / 4)))));
-    const marks = clip.frames.filter(({events}) => events & (1 | 2 | 16));
-    $("markers").replaceChildren(...marks.map(({tick,events}) => {
-      const mark = text("i", "", events & 16 ? "finish" : events & 2 ? "landing" : "takeoff");
-      mark.style.left = `${percent(tick)}%`;
-      return mark;
-    }));
     notice();
     lookControls();
     picture();
@@ -168,6 +165,84 @@ async function selectEpisode(id) {
     setTick(state.start);
     $("export").disabled = state.exporting;
   } catch (error) { notice(error.message); }
+}
+
+function updateLibrarySelection() {
+  const ids = state.clips.map(({id})=>id);
+  for (const button of $("episodes").querySelectorAll(".episode")) {
+    button.setAttribute("aria-current", String(Number(button.dataset.id)===state.clip?.id));
+    button.classList.toggle("overlay-selected",ids.length>1 && ids.includes(Number(button.dataset.id)));
+  }
+  for (const toggle of $("episodes").querySelectorAll(".episode-toggle")) {
+    toggle.checked = ids.includes(Number(toggle.dataset.id));
+    toggle.disabled = (toggle.checked && ids.length===1) || (!toggle.checked && ids.length===4);
+  }
+}
+
+function updateSelection() {
+  const clip = state.clip;
+  const count = state.clips.length;
+  const discipline = clip.discipline === "iceboat" ? "Iceboat" : "Parkour";
+  $("clipTitle").textContent = count===1 ? `${clip.track} · Versuch ${clip.id}` : `${clip.track} · ${count} Versuche`;
+  $("clipMeta").textContent = count===1 ? `${discipline} / ${outcomes[clip.outcome] || clip.outcome}` :
+    `${discipline} / Synchron ab Start`;
+  $("clipMeta").title = clip.model || discipline;
+  $("ghosts").hidden = count===1;
+  $("eventSource").hidden = count===1;
+  $("ghosts").replaceChildren(...state.clips.map((run,i)=>{
+    const chip = text("span","","ghost-chip");
+    const dot = document.createElement("i");
+    dot.style.backgroundColor = ghostColors[i];
+    chip.append(dot,text("span",`#${run.id} · ${clock(run.frames.length-1)}`));
+    return chip;
+  }));
+  $("total").textContent = `/ ${clock(last())}`;
+  $("seek").max = last();
+  $("cutIn").max = $("cutOut").max = last()/fps;
+  $("ruler").replaceChildren(...Array.from({length:5},(_,i)=>text("span",clock(Math.round(last()*i/4)))));
+  $("markers").replaceChildren(...clip.frames.filter(({events})=>events & (1|2|16)).map(({tick,events})=>{
+    const mark = text("i","",events & 16 ? "finish" : events & 2 ? "landing" : "takeoff");
+    mark.style.left = `${percent(tick)}%`;
+    return mark;
+  }));
+  updateLibrarySelection();
+}
+
+let ghostQueue = Promise.resolve();
+function queueGhost(id,checked) {
+  const selection = state.selection;
+  ghostQueue = ghostQueue.then(async ()=>{
+    if (selection!==state.selection || !state.clip) return;
+    const has = state.clips.some((clip)=>clip.id===id);
+    if (checked===has) return;
+    const before = last();
+    try {
+      if (checked) {
+        if (state.clips.length>=4) throw new Error("Du kannst bis zu vier Versuche gleichzeitig abspielen.");
+        const next = await json(`/api/episode?archive=${state.archive}&id=${id}`);
+        if (selection!==state.selection) return;
+        if (next.surface!==state.clip.surface) throw new Error("Wähle für den Vergleich Versuche mit derselben Streckengeometrie.");
+        state.clips.push(next);
+        if (state.clips.length===2) state.look.shot = "wide";
+      } else {
+        if (state.clips.length===1) return;
+        state.clips = state.clips.filter((clip)=>clip.id!==id);
+        state.clip = state.clips[0];
+      }
+      stop();
+      state.generation++;
+      state.start = Math.min(state.start,last());
+      state.end = state.end===before ? last() : clamp(state.end,state.start,last());
+      notice();
+      updateSelection();
+      lookControls();
+      showCuts();
+      setTick(state.tick);
+    } catch (error) {
+      notice(error.message);
+      updateLibrarySelection();
+    }
+  });
 }
 
 function mapBoxes(g) {
@@ -192,14 +267,13 @@ function drawMap() {
   for (let y=0; y<height; y+=32) {ctx.moveTo(0,y);ctx.lineTo(width,y);}
   ctx.stroke();
   const boxes = mapBoxes(state.clip.geometry);
-  const {frames} = state.clip;
   let minX=Infinity,minZ=Infinity,maxX=-Infinity,maxZ=-Infinity;
   function bounds(x,z) {
     minX=Math.min(minX,x); maxX=Math.max(maxX,x);
     minZ=Math.min(minZ,z); maxZ=Math.max(maxZ,z);
   }
   for (const [x,,z,x2,,z2] of boxes) {bounds(x,z);bounds(x2+1,z2+1);}
-  for (const {pos:[x,,z]} of frames) bounds(x,z);
+  for (const {frames} of state.clips) for (const {pos:[x,,z]} of frames) bounds(x,z);
   const scale = Math.min((width-130)/Math.max(1,maxZ-minZ),(height-90)/Math.max(1,maxX-minX));
   const pos = (x,z) => [width/2+(z-(minZ+maxZ)/2)*scale,height/2+(x-(minX+maxX)/2)*scale];
   for (const [x,,z,x2,,z2] of boxes) {
@@ -210,7 +284,7 @@ function drawMap() {
     ctx.fillRect(px,py,(z2+1-z)*scale,(x2+1-x)*scale);
     ctx.strokeRect(px,py,(z2+1-z)*scale,(x2+1-x)*scale);
   }
-  const line = (end,color,lineWidth) => {
+  const line = (frames,end,color,lineWidth) => {
     ctx.beginPath();
     ctx.strokeStyle=color;
     ctx.lineWidth=lineWidth;
@@ -221,22 +295,33 @@ function drawMap() {
     }
     ctx.stroke();
   };
-  line(last(),"#437068",3);
-  line(state.tick,"#b2f871",4);
-  const [x,,z]=frames[state.tick].pos;
-  ctx.beginPath();
-  ctx.arc(...pos(x,z),8,0,Math.PI*2);
-  ctx.fillStyle="#d6ffb5";
-  ctx.fill();
+  for (const [i,{frames}] of state.clips.entries()) {
+    ctx.globalAlpha=.35;
+    line(frames,frames.length-1,ghostColors[i],2);
+    ctx.globalAlpha=1;
+    const tick=Math.min(state.tick,frames.length-1);
+    const lower=Math.floor(tick);
+    line(frames,lower,ghostColors[i],3);
+    const [x,,z]=frames[lower].pos;
+    const [nextX,,nextZ]=frames[Math.min(lower+1,frames.length-1)].pos;
+    const fraction=tick-lower;
+    const [px,py]=pos(x+(nextX-x)*fraction,z+(nextZ-z)*fraction);
+    ctx.lineTo(px,py);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(px,py,6,0,Math.PI*2);
+    ctx.fillStyle=ghostColors[i];
+    ctx.fill();
+  }
 }
 
 function setTick(value) {
   if (!state.clip) return;
-  state.tick = clamp(Math.round(value),0,last());
-  $("seek").value = state.tick;
+  state.tick = clamp(value,0,last());
+  $("seek").value = Math.round(state.tick);
   $("clock").textContent = $("monitorClock").textContent = clock(state.tick);
   $("playhead").style.left = `${percent(state.tick)}%`;
-  $("seek").setAttribute("aria-valuetext", `Tick ${state.tick}, ${clock(state.tick)}`);
+  $("seek").setAttribute("aria-valuetext", `Tick ${Math.round(state.tick)}, ${clock(state.tick)}`);
   drawMap();
   queueFrame();
 }
@@ -247,11 +332,12 @@ function queueFrame() {
   if (!state.requesting) void renderFrame();
 }
 
-function updateEngine(iris, active) {
+function updateEngine(iris, active, count) {
   $("connection").textContent = "Minecraft verbunden";
   $("connectionDot").classList.add("ready");
   const label = $("monitorLabel");
-  label.textContent = active ? "Minecraft + Iris" : "Minecraft";
+  label.textContent = [active ? "Minecraft + Iris" : "Minecraft",
+    count>1 ? `${count} Ghosts` : ""].filter(Boolean).join(" · ");
   label.previousElementSibling.classList.add("ready");
   $("irisState").textContent = active ? "Shader aktiv" : iris ? "Iris geladen" : "Iris optional";
   for (const option of $("shaders").options) option.disabled = option.value !== "client" && !iris;
@@ -264,7 +350,7 @@ async function renderFrame() {
   const generation = state.generation;
   state.requesting = true;
   try {
-    const response = await request("/api/frame",{archive:state.archive,episode:state.clip.id,
+    const response = await request("/api/frame",{archive:state.archive,episodes:state.clips.map(({id})=>id),
       tick:state.tick,scene:state.look});
     const image = await response.blob();
     if (state.native && generation === state.generation) {
@@ -272,7 +358,8 @@ async function renderFrame() {
       state.frameUrl = URL.createObjectURL(image);
       $("frame").src = state.frameUrl;
       $("frame").hidden = false;
-      updateEngine(response.headers.get("X-MCRL-Iris")==="1",response.headers.get("X-MCRL-Shaders")==="1");
+      updateEngine(response.headers.get("X-MCRL-Iris")==="1",response.headers.get("X-MCRL-Shaders")==="1",
+                   Number(response.headers.get("X-MCRL-Ghosts")));
     }
   } catch (error) {
     if (generation === state.generation) {
@@ -308,7 +395,7 @@ function showCuts(writeInputs = true) {
   }
   $("selectedRange").style.left = `${percent(state.start)}%`;
   $("selectedRange").style.width = `${percent(state.end)-percent(state.start)}%`;
-  $("duration").textContent = `${state.end-state.start+1} Frames im Clip`;
+  $("duration").textContent = `${Math.ceil((state.end-state.start+1)*state.videoFps/fps)} Frames im Clip`;
 }
 
 function cut(which,tick,writeInputs = true) {
@@ -338,7 +425,8 @@ function play() {
   let origin;
   function advance(time) {
     origin ??= time;
-    const tick = Math.min(state.end, base+Math.floor((time-origin)*fps*$("speed").value/1000));
+    const outputFrame = Math.floor((time-origin)*state.videoFps*$("speed").value/1000);
+    const tick = Math.min(state.end,base+outputFrame*fps/state.videoFps);
     if (tick!==state.tick) setTick(tick);
     if (tick===state.end) stop();
     else animation = requestAnimationFrame(advance);
@@ -371,6 +459,7 @@ function lookControls() {
   const minutes = (Math.round(state.look.time*60/1000)+360)%1440;
   $("dayTime").textContent = `${String(Math.floor(minutes/60)).padStart(2,"0")}:${String(minutes%60).padStart(2,"0")}`;
   $("model").value = state.look.slim ? "slim" : "wide";
+  $("frameRate").value = state.videoFps;
   $("shaders").value = state.look.shaders === null ? "client" : String(state.look.shaders);
   $("skinName").textContent = state.skinName || "PNG auswählen";
   $("clearSkin").hidden = !state.look.skin;
@@ -417,8 +506,8 @@ async function exportClip() {
   $("progress").value = 0;
   $("exportMessage").textContent = "Minecraft-Renderer wird vorbereitet …";
   try {
-    const {id} = await json("/api/export",{archive:state.archive,episode:state.clip.id,
-      start:state.start,end:state.end,scene:state.look});
+    const {id} = await json("/api/export",{archive:state.archive,episodes:state.clips.map(({id})=>id),
+      start:state.start,end:state.end,scene:state.look,fps:state.videoFps});
     for (;;) {
       const job = await json(`/api/export?id=${id}`);
       $("progress").max = job.total;
@@ -426,7 +515,7 @@ async function exportClip() {
       $("exportMessage").textContent = `Rendern · ${job.frames} / ${job.total} Frames`;
       if (job.state==="error") throw new Error(job.error);
       if (job.state==="done") {
-        $("exportMessage").textContent = `MP4 bereit · ${job.total} Frames`;
+        $("exportMessage").textContent = `MP4 bereit · ${job.total} Frames · ${job.fps} FPS`;
         $("download").href = job.url;
         $("download").hidden = false;
         break;
@@ -445,11 +534,11 @@ async function exportClip() {
 
 const on = (id,event,handler) => $(id).addEventListener(event,handler);
 on("archive","change",e=>loadArchive(Number(e.target.value)));
-on("filter","input",()=>{state.visible=150;library();});
+on("filter","input",()=>{state.visible=150;library();$("episodes").scrollTop=0;});
 on("more","click",()=>{state.visible+=150;library();});
 on("seek","input",e=>{stop();setTick(e.target.valueAsNumber);});
-on("stepBack","click",()=>{stop();setTick(state.tick-1);});
-on("stepForward","click",()=>{stop();setTick(state.tick+1);});
+on("stepBack","click",()=>{stop();setTick(Math.round(state.tick)-1);});
+on("stepForward","click",()=>{stop();setTick(Math.round(state.tick)+1);});
 on("play","click",play);
 on("native","click",()=>setMode(true));
 on("map","click",()=>setMode(false));
@@ -463,6 +552,13 @@ on("daylight","input",e=>editLook({time:e.target.valueAsNumber}));
 on("shot","change",e=>editLook({shot:e.target.value}));
 on("shaders","change",e=>editLook({shaders:e.target.value==="client" ? null : e.target.value==="true"}));
 on("model","change",e=>editLook({slim:e.target.value==="slim"}));
+on("frameRate","change",e=>{
+  state.videoFps = Number(e.target.value);
+  if (state.playing) { stop(); play(); }
+  showCuts();
+  save();
+});
+on("speed","change",()=>{if (state.playing) { stop(); play(); }});
 on("clearSkin","click",()=>{state.skinName="";editLook({skin:null});picture();});
 on("skinFile","change",skinFile);
 on("export","click",exportClip);
@@ -472,7 +568,7 @@ document.addEventListener("keydown",event=>{
   if (!state.clip || ["INPUT","SELECT","BUTTON","A"].includes(event.target.tagName) || event.altKey || event.ctrlKey || event.metaKey) return;
   if (event.code==="Space") {event.preventDefault();play();}
   else if (event.key==="ArrowLeft" || event.key==="ArrowRight") {
-    event.preventDefault();stop();setTick(state.tick+(event.key==="ArrowRight" ? 1 : -1));
+    event.preventDefault();stop();setTick(Math.round(state.tick)+(event.key==="ArrowRight" ? 1 : -1));
   } else if (event.key.toLowerCase()==="i") cut("start",state.tick);
   else if (event.key.toLowerCase()==="o") cut("end",state.tick);
 });

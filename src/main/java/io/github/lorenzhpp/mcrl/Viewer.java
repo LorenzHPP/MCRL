@@ -35,6 +35,7 @@ final class Viewer {
     private record Region(int[] bounds, Block block) {}
     private static List<Region> previous = List.of();
     private static final List<Entity> ghosts = new ArrayList<>();
+    private static final int[] GHOST_COLORS = {0xb2f871,0x79bafa,0xffa46b,0xd3a6ff};
     private static final boolean packetRecording = FabricLoader.getInstance().isModLoaded("flashback")
             || FabricLoader.getInstance().isModLoaded("replaymod");
     // Access only on the integrated server thread. External recorders consume game packets.
@@ -125,7 +126,10 @@ final class Viewer {
     static void display(MinecraftClient mc,Bridge.Request job) {
         JsonArray actors=job.body().getAsJsonArray("actors");
         if (!packetRecording) {
-            job.response().complete(frame(mc,actors));
+            JsonObject result=frame(mc,actors);
+            if (job.body().has("capture") && job.body().get("capture").getAsBoolean())
+                Mcrl.captureReplayFrame(job,result);
+            else job.response().complete(result);
             return;
         }
         if (actors.size()>8) throw new IllegalArgumentException("Too many replay actors");
@@ -173,8 +177,11 @@ final class Viewer {
                 actor.setId(-100000-i);
                 actor.setNoGravity(true);
                 actor.noClip=true;
-                actor.setCustomName(Text.literal(label));
-                actor.setCustomNameVisible(actors.size()>1);
+                String caption=pose.has("label") ? pose.get("label").getAsString() : label;
+                int color=pose.has("color") ? pose.get("color").getAsInt() : i;
+                actor.setCustomName(Text.literal(caption).withColor(GHOST_COLORS[Math.floorMod(color,GHOST_COLORS.length)]));
+                actor.setCustomNameVisible(pose.has("show_label") ?
+                        pose.get("show_label").getAsBoolean() : actors.size()>1);
                 mc.world.addEntity(actor);
                 ghosts.add(actor);
             }

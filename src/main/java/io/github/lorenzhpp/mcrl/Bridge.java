@@ -43,10 +43,12 @@ final class Bridge {
         while (true) {
             int length;
             try { length = input.readInt(); } catch (EOFException end) { return; }
-            if (length < 2 || length > 8192) throw new IOException("Invalid request length");
+            if (length < 2 || length > 66560) throw new IOException("Invalid request length");
             byte[] data = new byte[length];
             input.readFully(data);
             var body = JsonParser.parseString(new String(data, StandardCharsets.UTF_8)).getAsJsonObject();
+            if (length > 8192 && !"VIEW_STYLE".equals(body.get("op").getAsString()))
+                throw new IOException("Invalid request length for this operation");
             long id = body.get("id").getAsLong();
             JsonObject reply;
             if (body.get("v").getAsInt() != 1 || id < 0 || id < lastId ||

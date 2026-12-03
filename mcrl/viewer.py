@@ -59,8 +59,11 @@ class Viewer:
             raise RuntimeError("Ghost count differs from the selected episodes")
         return result.get("ids",[])
 
-    def export(self,output):
+    def export(self,output,start=0,end=None,on_frame=None):
         output = Path(output)
+        end = self.length if end is None else end
+        if not 0<=start<=end<=self.length:
+            raise ValueError("Clip bounds are outside this replay")
         if output.suffix.lower()!=".mp4" or output.exists():
             raise ValueError("Choose a new .mp4 output file")
         ffmpeg = shutil.which("ffmpeg")
@@ -71,13 +74,14 @@ class Viewer:
                "-movflags","+faststart",str(output)]
         process = subprocess.Popen(cmd,stdin=subprocess.PIPE)
         try:
-            self.seek(0)
+            self.seek(start)
             # The first render of a freshly loaded course can require chunk mesh uploads.
             time.sleep(.8)
-            for tick in range(self.length+1):
+            for tick in range(start,end+1):
                 self.seek(tick)
-                capture = self.client.request("VIEW_CAPTURE")
-                process.stdin.write(base64.b64decode(capture["png"],validate=True))
+                process.stdin.write(self.capture())
+                if on_frame is not None:
+                    on_frame(tick-start+1)
             process.stdin.close()
             if process.wait()!=0:
                 raise RuntimeError("FFmpeg failed to encode the replay")
@@ -85,7 +89,11 @@ class Viewer:
             if process.poll() is None:
                 process.kill()
                 process.wait()
-        return dict(frames=self.length+1,fps=20,path=str(output))
+        return dict(frames=end-start+1,fps=20,path=str(output))
+
+    def capture(self):
+        response = self.client.request("VIEW_CAPTURE")
+        return base64.b64decode(response["png"],validate=True)
 
     def play(self,speed=1.):
         if speed<=0:

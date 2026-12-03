@@ -1,0 +1,114 @@
+<!doctype html>
+<html lang="de">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Lokaler Editor für aufgezeichnete MCRL-Versuche">
+  <title>MCRL Replay Studio</title>
+  <link rel="stylesheet" href="/studio.css">
+  <script src="/studio.js" defer></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand"><span class="brand-mark" aria-hidden="true"></span><strong>MCRL</strong><span>Replay Studio</span></div>
+    <div class="top-actions">
+      <span class="connection"><i id="connectionDot"></i><span id="connection">Renderer wird verbunden</span></span>
+      <button type="button" class="primary" id="export" disabled>MP4 exportieren</button>
+    </div>
+  </header>
+  <main class="workspace">
+    <aside class="library" aria-label="Replay-Bibliothek">
+      <header class="panel-heading"><h1>Bibliothek</h1><span id="episodeCount"></span></header>
+      <label class="field-label" for="archive">Aufzeichnung</label>
+      <select id="archive"></select>
+      <label class="field-label" for="filter">Versuche filtern</label>
+      <input id="filter" type="search" placeholder="Strecke, Nummer, Ergebnis">
+      <div id="episodes" class="episode-list"></div>
+      <button type="button" id="more" class="text-button" hidden>Weitere Versuche</button>
+    </aside>
+    <section class="workbench" aria-label="Vorschau und Schnitt">
+      <header class="clip-header">
+        <div><p id="clipMeta" class="clip-meta"></p><h2 id="clipTitle">Replay laden …</h2></div>
+        <div class="segmented" aria-label="Vorschau-Modus">
+          <button type="button" id="native" aria-pressed="true">Minecraft</button>
+          <button type="button" id="map" aria-pressed="false">Trajektorie</button>
+        </div>
+      </header>
+      <div class="monitor" id="monitor">
+        <canvas id="trajectory" width="960" height="540" aria-label="Aufgezeichnete Bewegung und Kursgeometrie"></canvas>
+        <img id="frame" hidden alt="Minecraft-Frame des ausgewählten Replay-Ticks">
+        <div class="monitor-label"><i></i><span id="monitorLabel">Trajektorie</span></div>
+        <div class="monitor-clock" id="monitorClock">00:00.00</div>
+      </div>
+      <div id="notice" class="notice" role="status" hidden></div>
+      <div class="timeline" aria-label="Clip schneiden">
+        <div class="transport">
+          <div class="media-controls">
+            <button type="button" id="play" class="play" aria-label="Abspielen" title="Abspielen (Leertaste)"><span aria-hidden="true"></span></button>
+            <button type="button" id="stepBack" title="Einen Tick zurück">−1</button>
+            <button type="button" id="stepForward" title="Einen Tick vor">+1</button>
+            <output id="clock">00:00.00</output>
+            <span id="total" class="muted">/ 00:00.00</span>
+          </div>
+          <label class="speed-label" for="speed">Vorschautempo
+            <select id="speed"><option value=".25">0,25×</option><option value=".5">0,5×</option><option value="1" selected>1×</option><option value="2">2×</option></select>
+          </label>
+        </div>
+        <div class="timeline-ruler" id="ruler" aria-hidden="true"></div>
+        <div class="lane">
+          <div id="selectedRange" class="selected-range"></div>
+          <div id="markers" class="markers" aria-hidden="true"></div>
+          <input id="seek" class="seek" type="range" min="0" max="0" value="0" aria-label="Timeline abspielen ab Tick">
+          <span id="playhead" class="playhead"></span>
+        </div>
+        <div class="trim">
+          <div class="trim-inputs">
+            <label for="cutIn">Start <input id="cutIn" type="number" min="0" step="0.05" value="0"></label>
+            <button type="button" id="markIn" title="Start auf aktuelle Zeit setzen (I)">I setzen</button>
+            <label for="cutOut">Ende <input id="cutOut" type="number" min="0" step="0.05" value="0"></label>
+            <button type="button" id="markOut" title="Ende auf aktuelle Zeit setzen (O)">O setzen</button>
+          </div>
+          <output id="duration"></output>
+        </div>
+        <div class="legend"><span><i class="takeoff"></i> Absprung</span><span><i class="landing"></i> Landung</span><span><i class="finish"></i> Ziel</span></div>
+      </div>
+      <div class="export-status" id="exportStatus" hidden>
+        <output id="exportMessage"></output><a id="download" href="#" hidden>Clip herunterladen</a>
+        <progress id="progress" value="0" max="1"></progress>
+      </div>
+    </section>
+    <aside class="inspector" aria-label="Szeneneinstellungen">
+      <header class="panel-heading"><h2>Szene</h2></header>
+      <section>
+        <label class="field-label" for="shot">Kamera</label>
+        <select id="shot"><option value="follow">Nahaufnahme</option><option value="wide">Übersicht</option></select>
+      </section>
+      <section>
+        <div class="section-label"><label class="field-label" for="daylight">Tageszeit</label><output id="dayTime">12:00</output></div>
+        <input id="daylight" type="range" min="0" max="23999" value="6000" step="1">
+        <div class="presets">
+          <button type="button" data-time="1000">Morgen</button>
+          <button type="button" data-time="6000">Tag</button>
+          <button type="button" data-time="12000">Abend</button>
+          <button type="button" data-time="18000">Nacht</button>
+        </div>
+      </section>
+      <section>
+        <div class="skin-label"><h3>Skin</h3><button type="button" class="text-button" id="clearSkin" hidden>Zurücksetzen</button></div>
+        <div class="skin-picker">
+          <canvas id="skinFace" width="8" height="8" aria-hidden="true"></canvas>
+          <label class="file-button" for="skinFile"><strong id="skinName">PNG auswählen</strong><span>64 × 64 Pixel</span></label>
+          <input type="file" id="skinFile" accept="image/png,.png">
+        </div>
+        <label class="field-label" for="model">Armbreite</label>
+        <select id="model"><option value="wide">Klassisch</option><option value="slim">Schmal</option></select>
+      </section>
+      <section>
+        <div class="section-label"><label class="field-label" for="shaders">Shader</label><span id="irisState" class="muted">Iris optional</span></div>
+        <select id="shaders"><option value="client">Minecraft-Einstellung</option><option value="true" disabled>Aktivieren</option><option value="false" disabled>Deaktivieren</option></select>
+        <p class="hint" id="shaderHint">Shaderpack im Iris-Menü des Zuschauerclients auswählen.</p>
+      </section>
+    </aside>
+  </main>
+</body>
+</html>

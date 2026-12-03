@@ -80,6 +80,21 @@ python -m mcrl.viewer "$run\training.sqlite3"
 python -m mcrl.viewer "$run\training.sqlite3" 90 --port 47186 --video "$run\episode-90.mp4"
 ```
 
+### Replay Studio in a browser
+
+Start a dedicated replay client and the local editor in separate PowerShell windows.
+
+```powershell
+.\scripts\start-client.ps1 -Discipline replay -Port 47186 -ReplayAddon iris
+python -m mcrl.studio --archive "$run\training.sqlite3" --viewer-port 47186 --output "$env:LOCALAPPDATA\MCRL\exports"
+```
+
+Open [Replay Studio on this computer](http://127.0.0.1:8765). Repeat `--archive` to expose more local archives in the library. Optionally add `--episode 90` to open a specific attempt. Select an attempt, scrub the timeline and set start and end times in seconds. Use **I** and **O** to set the boundaries at the playhead. The local browser remembers edits per replay. MP4 export captures each selected game tick, including the end tick, at 20 fps and requires FFmpeg.
+
+The scene controls set the camera shot and the actual Minecraft time of day. A 64 × 64 Minecraft skin PNG applies to the rendered ghost. Use **Armbreite** to choose the classic or slim model. The replay archive is read-only and the trajectory view works with the replay client closed.
+
+The Iris profile installs the compatible renderer in an isolated runtime directory. Add a shaderpack to that profile's `shaderpacks` folder, or open the folder from the Iris menu in Minecraft. Select a pack in Minecraft first. The editor can then toggle it and capture the shaded framebuffer. The vanilla spectator profile also supports skins, time and MP4 export. [Iris release](https://modrinth.com/mod/iris/version/zsoi0dso) · [Sodium release](https://modrinth.com/mod/sodium/version/u1OEbNKx)
+
 ### Optional replay editors
 
 The Windows launcher can start a separate spectator profile with [Flashback 0.35.2](https://modrinth.com/mod/flashback/version/nTEOqUP3) or [Replay Mod 1.21-2.6.28](https://modrinth.com/mod/replaymod/version/DKvQ3lQq). Both profiles show the archived poses as server-tracked entities for packet recording. Keep these profiles on their own ports.

@@ -27,7 +27,7 @@ class Client:
         if len(header) != 4:
             raise ConnectionError("Minecraft closed the bridge")
         size, = struct.unpack("!I", header)
-        if not 0 < size < 2**20:
+        if not 0 < size < 2**21:
             raise BridgeError("Invalid response size")
         payload = self.reader.read(size)
         if len(payload) != size:

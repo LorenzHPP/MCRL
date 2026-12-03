@@ -7,7 +7,7 @@ param(
     [ValidateSet('iceboat','parkour','replay')] [string] $Discipline = 'iceboat',
     [ValidateRange(1,65535)] [int] $Port = 47181,
     [ValidateRange(20,120)] [int] $TickRate = 20,
-    [ValidateSet('none','flashback','replaymod')] [string] $ReplayAddon = 'none'
+    [ValidateSet('none','flashback','replaymod','iris')] [string] $ReplayAddon = 'none'
 )
 $ErrorActionPreference = 'Stop'
 if (!$Jdk -or !(Test-Path -LiteralPath (Join-Path $Jdk 'bin\javac.exe'))) {

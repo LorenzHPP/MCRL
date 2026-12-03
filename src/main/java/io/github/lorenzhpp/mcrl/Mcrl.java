@@ -124,6 +124,7 @@ public final class Mcrl implements ClientModInitializer {
                 switch (op) {
                     case "VIEW_LOAD" -> Viewer.load(mc,job);
                     case "VIEW_FRAME" -> Viewer.display(mc,job);
+                    case "VIEW_STYLE" -> Viewer.style(mc,job);
                     case "VIEW_ACTORS" -> job.response().complete(Viewer.visibleActors(mc,body.getAsJsonArray("ids")));
                     case "VIEW_CAPTURE" -> job.response().complete(Viewer.capture(mc,640,360));
                     case "VIEW_FLASHBACK" -> job.response().complete(Viewer.flashback(body.get("start").getAsBoolean()));
@@ -132,7 +133,7 @@ public final class Mcrl implements ClientModInitializer {
                 return;
             }
             switch (op) {
-                case "_DISCONNECT" -> { if (VIEWER) Viewer.clear(mc); release(mc); return; }
+                case "_DISCONNECT" -> { if (VIEWER) { Viewer.clear(mc); ReplayLook.clear(mc); } release(mc); return; }
                 case "HEALTH_CHECK" -> {
                     var result = new JsonObject();
                     result.addProperty("ready", ready(mc));
@@ -141,6 +142,7 @@ public final class Mcrl implements ClientModInitializer {
                     result.addProperty("tick_rate",RATE);
                     result.addProperty("action_version", PARKOUR ? 2 : 1);
                     result.addProperty("observation_version", 1);
+                    if (VIEWER) result.addProperty("iris",ReplayLook.iris());
                     job.response().complete(result);
                     return;
                 }

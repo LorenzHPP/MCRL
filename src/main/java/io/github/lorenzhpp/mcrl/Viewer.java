@@ -15,7 +15,7 @@ import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.block.Block;
 import net.minecraft.block.Blocks;
 import net.minecraft.client.MinecraftClient;
-import net.minecraft.client.network.OtherClientPlayerEntity;
+import net.minecraft.client.option.Perspective;
 import net.minecraft.client.texture.NativeImage;
 import net.minecraft.client.util.ScreenshotRecorder;
 import net.minecraft.entity.Entity;
@@ -92,7 +92,9 @@ final class Viewer {
     static void load(MinecraftClient mc,Bridge.Request job) {
         var regions=geometry(job.body().getAsJsonObject("geometry"));
         clear(mc);
+        ReplayLook.restoreCamera(mc);
         mc.options.hudHidden=true;
+        mc.options.setPerspective(Perspective.FIRST_PERSON);
         var server=mc.getServer();
         UUID playerId=mc.player.getUuid();
         server.execute(()->{
@@ -114,6 +116,10 @@ final class Viewer {
                 job.response().complete(new JsonObject());
             } catch (Exception ex) { job.response().complete(Bridge.error(ex.toString())); }
         });
+    }
+
+    static void style(MinecraftClient mc,Bridge.Request job) throws IOException, ReflectiveOperationException {
+        ReplayLook.apply(mc,job,packetRecording);
     }
 
     static void display(MinecraftClient mc,Bridge.Request job) {
@@ -163,7 +169,7 @@ final class Viewer {
             if (i>=ghosts.size()) {
                 String label="Replay "+(i+1);
                 Entity actor=pose.get("boat").getAsBoolean() ? new BoatEntity(mc.world,0,0,0) :
-                        new OtherClientPlayerEntity(mc.world,new GameProfile(UUID.nameUUIDFromBytes(label.getBytes(java.nio.charset.StandardCharsets.UTF_8)),label));
+                        new ReplayLook.Ghost(mc.world,new GameProfile(UUID.nameUUIDFromBytes(label.getBytes(java.nio.charset.StandardCharsets.UTF_8)),label));
                 actor.setId(-100000-i);
                 actor.setNoGravity(true);
                 actor.noClip=true;
@@ -180,6 +186,7 @@ final class Viewer {
             actor.setHeadYaw((float)p[3]); actor.setBodyYaw((float)p[3]);
             actor.setSneaking(pose.has("sneak") && pose.get("sneak").getAsBoolean());
         }
+        if (!ghosts.isEmpty()) ReplayLook.follow(mc,ghosts.getFirst());
         var result=new JsonObject();
         result.addProperty("actors",ghosts.size());
         return result;

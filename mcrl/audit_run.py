@@ -40,7 +40,7 @@ def audit_run(directory):
                     decisions += 1
                 previous = f["decision"]
             last_decision = previous
-            if outcome in ("fall","finish","timeout"):
+            if outcome in ("fall","finish","timeout","invalid"):
                 row = rows[completed] if completed < len(rows) else None
                 # DummyVecEnv resets a completed game before calling the SB3 callback.
                 # A disconnect in that reset leaves the full terminal tick in the archive.
@@ -79,7 +79,9 @@ def audit_run(directory):
         archive_bytes=path.stat().st_size,
         bytes_per_1000_decisions=path.stat().st_size*1000/decisions,timed_decisions=timed_decisions,
         timed_training_seconds=elapsed,measured_decisions_per_second=timed_decisions/elapsed)
-    if settings["ticks"]==1:
+    if timed_decisions==decisions:
+        report["simulated_ticks_per_second"] = ticks/elapsed
+    elif settings["ticks"]==1:
         report["simulated_ticks_per_second"] = timed_decisions/elapsed
     sample_path = directory/"hardware.jsonl"
     if sample_path.exists():

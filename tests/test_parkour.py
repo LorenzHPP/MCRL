@@ -53,6 +53,30 @@ def test_lossless_multiblock_recording_interrupt_and_corruption(tmp_path):
             replay.read_episode(db,episode)
 
 
+def test_hard_exit_preserves_confirmed_partial_block(tmp_path):
+    import subprocess
+    import sys
+
+    path=tmp_path/"crash.sqlite3"
+    worker="""import os, sys
+from mcrl.replay import Recorder
+r=Recorder(sys.argv[1])
+r.begin(dict(track='jump',reward_names=['time']))
+f=dict(pos=[0.,0.,0.],vel=[0.,0.,0.],yaw=0.,pitch=0.,ground=True,sprint=False,
+       collision=False,support=0,action=0)
+for i in range(71):
+    r.append(i+1,0,f,dict(time=-.01),0)
+os._exit(7)
+"""
+    assert subprocess.run([sys.executable,"-c",worker,str(path)]).returncode==7
+    recovered=replay.Recorder(path)
+    try:
+        _,end,frames=replay.read_episode(recovered.db,1)
+        assert end=="interrupted" and [f["decision"] for f in frames]==list(range(1,72))
+    finally:
+        recovered.close()
+
+
 def test_parkour_optimizer_checkpoint_metadata_and_resume(tmp_path):
     import gymnasium as gym
     import torch
@@ -81,3 +105,35 @@ def test_parkour_optimizer_checkpoint_metadata_and_resume(tmp_path):
     assert saved.num_timesteps==saved.mcrl["policy_step"]==4
     saved.learn(4,reset_num_timesteps=False)
     assert (tmp_path/"checkpoints"/"ppo-00000008.zip").is_file()
+
+
+def test_alternate_route_and_illegal_skip():
+    geo=dict(platforms=[[0,196,z,2,196,z+1] for z in (0,4,4,8)],
+             routes=[[1,2],[3],[3],[]],movement=False,floor=196)
+    weights=config(DEFAULT)["reward"]
+    for branch in (1,2):
+        score=ParkourScore(geo,frame(),weights)
+        score.tick(frame(3,ground=False,support=-1),False)
+        parts,events,end=score.tick(frame(4,support=branch),False)
+        assert not end and events & replay.CHECKPOINT and parts["checkpoint"]==20
+        score.tick(frame(7,ground=False,support=-1),False)
+        assert score.tick(frame(8,support=3),False)[2]=="finish"
+    score=ParkourScore(geo,frame(),weights)
+    score.tick(frame(7,ground=False,support=-1),False)
+    parts,_,end=score.tick(frame(8,support=3),False)
+    assert end=="invalid" and parts["finish"]==0 and parts["landing"]==0
+
+
+def test_curriculum_promotion_and_resume():
+    from mcrl.curriculum import Curriculum
+    settings=config(DEFAULT.with_name("parkour-curriculum.json"))
+    c=Curriculum(settings)
+    for _ in range(19): assert not c.record(True)
+    snapshot=c.state()
+    restored=Curriculum(settings)
+    restored.restore(snapshot)
+    assert restored.record(False) and restored.stage==2 and not restored.history
+    for stage in range(1,10):
+        train={r["seed"] for r in c.choices(stage,"train")}
+        held_out={r["seed"] for r in c.choices(stage,"test")}
+        assert train.isdisjoint(held_out)

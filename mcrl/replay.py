@@ -5,7 +5,6 @@ import os
 import sqlite3
 import struct
 import zlib
-from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 
@@ -73,13 +72,16 @@ class Recorder:
         """)
         with self.db:
             self.db.execute("UPDATE episodes SET outcome='interrupted' WHERE outcome='open'")
-        self.pool = ThreadPoolExecutor(max_workers=1)
-        self.pending = None
         self.episode = None
         self.rows = []
 
     def begin(self, header):
         self.end("interrupted")
+        geometry=header.get("geometry",{"name":header["track"]})
+        surfaces={k:v for k,v in geometry.items() if k!="start"}
+        self.course_hash=hashlib.sha256(canonical(surfaces).encode()).hexdigest()
+        header={**header,"course_hash":self.course_hash}
+        self.first_landing=None
         self.names = tuple(header["reward_names"])
         self.rider = header.get("rider_pose",False)
         self.layout = struct.Struct("<" + PREFIX + "d"*(len(self.names)+8*int(self.rider)))
@@ -93,63 +95,71 @@ class Recorder:
 
     def append(self, decision, policy_step, frame, parts, events):
         self.tick += 1
+        if self.first_landing is None and events & TARGET and events & LAND:
+            self.first_landing=self.tick
         self.total += sum(parts.values())
         flags = int(frame["ground"]) | int(frame["sprint"]) << 1 | int(frame["collision"]) << 2
         self.rows.append(self.layout.pack(self.tick, decision, policy_step, frame["action"], flags,
                          frame["support"], events, *frame["pos"], frame["yaw"], frame["pitch"],
                          *frame["vel"], *(parts.get(k, 0.) for k in self.names),
                          *(frame["rider"] if self.rider else ())))
-        if len(self.rows) == BLOCK_TICKS:
-            self.flush()
-
-    def flush(self):
-        if self.pending is not None:
-            self.pending.result()
-            self.pending = None
-        if self.rows:
-            rows, self.rows = self.rows, []
-            self.pending = self.pool.submit(self._write, self.episode, self.tick, self.total, rows)
-
-    def _write(self, episode, tick, total, rows):
-        data, digest = encode(rows)
-        db = sqlite3.connect(self.path)
-        try:
-            with db:
-                db.execute("INSERT INTO blocks VALUES(?,?,?,?,?)",
-                           (episode, tick-len(rows)+1, len(rows), digest, data))
-                db.execute("UPDATE episodes SET ticks=?,reward=? WHERE id=?", (tick,total,episode))
-        finally:
-            db.close()
+        # Commit the growing block and its counters before returning the confirmed tick.
+        # A terminated process leaves the same independently verifiable v1 block on disk.
+        data,digest = encode(self.rows)
+        count = len(self.rows)
+        with self.db:
+            self.db.execute("INSERT OR REPLACE INTO blocks VALUES(?,?,?,?,?)",
+                            (self.episode,self.tick-count+1,count,digest,data))
+            self.db.execute("UPDATE episodes SET ticks=?,reward=? WHERE id=?",
+                            (self.tick,self.total,self.episode))
+        if count == BLOCK_TICKS:
+            self.rows.clear()
 
     def end(self, outcome):
         if self.episode is None:
             return
-        self.flush()
-        if self.pending:
-            self.pending.result()
-            self.pending = None
         with self.db:
+            if self.first_landing is not None:
+                previous=self.db.execute("""SELECT 1 FROM highlights h JOIN episodes e ON e.id=h.episode
+                    WHERE json_extract(e.header,'$.course_hash')=? AND h.label LIKE 'first_landing@%' LIMIT 1""",
+                    (self.course_hash,)).fetchone()
+                if not previous:
+                    self.db.execute("INSERT INTO highlights VALUES(?,?)",(self.episode,f"first_landing@{self.first_landing}"))
             if outcome == "finish":
-                header = json.loads(self.db.execute("SELECT header FROM episodes WHERE id=?", (self.episode,)).fetchone()[0])
                 prior = self.db.execute("""SELECT MIN(ticks) FROM episodes WHERE outcome='finish'
-                    AND json_extract(header,'$.track')=?""", (header["track"],)).fetchone()[0]
+                    AND json_extract(header,'$.course_hash')=?""", (self.course_hash,)).fetchone()[0]
                 labels = ["first_success", "best_time"] if prior is None else ["best_time"] if self.tick < prior else []
                 self.db.executemany("INSERT INTO highlights VALUES(?,?)", [(self.episode,k) for k in labels])
             self.db.execute("UPDATE episodes SET outcome=? WHERE id=?", (outcome,self.episode))
         self.episode = None
+        self.rows.clear()
+
+    def mark(self,episode,label):
+        with self.db:
+            self.db.execute("INSERT OR IGNORE INTO highlights VALUES(?,?)",(episode,label))
 
     def close(self):
         try:
             self.end("interrupted")
         finally:
-            self.pool.shutdown()
             self.db.close()
             self.lock.close()
 
 
 def read_episode(db, episode):
-    version, header, outcome, total, reward = db.execute(
-        "SELECT version,header,outcome,ticks,reward FROM episodes WHERE id=?", (episode,)).fetchone()
+    # Pin a snapshot even when the viewer opens an episode that is still growing.
+    db.execute("SAVEPOINT replay_read")
+    try:
+        return _read_snapshot(db,episode)
+    finally:
+        db.execute("RELEASE replay_read")
+
+
+def _read_snapshot(db, episode):
+    row = db.execute("SELECT version,header,outcome,ticks,reward FROM episodes WHERE id=?",(episode,)).fetchone()
+    if row is None:
+        raise ValueError(f"Unknown replay episode {episode}")
+    version, header, outcome, total, reward = row
     if version != VERSION:
         raise ValueError(f"Unknown replay version {version}")
     header = json.loads(header)

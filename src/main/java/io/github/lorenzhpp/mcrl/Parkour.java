@@ -30,6 +30,9 @@ record Parkour(String name, int origin, int width, int edge, int gap, boolean mo
             return new Parkour(name,0,0,0,0,stage==1,Route.generate(stage,seed));
         }
         return switch (name) {
+            case "jump_chain" -> new Parkour(name,0,0,0,0,false,Route.jumpChain(seed,0));
+            case "jump_chain_validation" -> new Parkour(name,0,0,0,0,false,Route.jumpChain(seed,1));
+            case "jump_chain_test" -> new Parkour(name,0,0,0,0,false,Route.jumpChain(seed,2));
             case "movement" -> new Parkour(name, 0, 4, 5, 0, true);
             case "first_jump" -> new Parkour(name, 20, 3, 5, 2, false);
             case "jump_validation" -> new Parkour(name, 40, 2, 6, 2, false);

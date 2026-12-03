@@ -54,6 +54,24 @@ record Route(int stage, int[][] platforms, int[][] routes, double[] start, int[]
                 new double[]{(first[0]+first[3]+1)*.5+(rng.nextDouble()-.5)*.8,first[1]+1,startZ},obstacle);
     }
 
+    static Route jumpChain(long seed,int variant) {
+        var rng = new Random(seed);
+        int center = 384;
+        int floor = Parkour.FLOOR;
+        int[][] boxes = new int[4][];
+        boxes[0] = new int[]{center-3,floor,-5,center+3,floor,0};
+        int[] gaps = {1,variant==2 ? 2 : 1,2};
+        for (int i=1;i<boxes.length;i++) {
+            int near = boxes[i-1][5]+gaps[i-1]+1;
+            int offset = i==3 && variant>0 ? 1 : 0;
+            int width = i==3 ? 2 : 3;
+            boxes[i] = new int[]{center+offset-width,floor,near,center+offset+width,floor,near+3};
+        }
+        double x = center+.5+(rng.nextDouble()-.5)*.8;
+        double z = .15+rng.nextDouble()*.25;
+        return new Route(7,boxes,new int[][]{{1},{2},{3},{}},new double[]{x,floor+1,z},new int[]{});
+    }
+
     JsonObject geometry(String name) {
         var g = Bridge.JSON.toJsonTree(this).getAsJsonObject();
         g.addProperty("name",name);
@@ -67,7 +85,7 @@ record Route(int stage, int[][] platforms, int[][] routes, double[] start, int[]
     }
 
     void build(ServerWorld world) {
-        int center = 120+stage*24;
+        int center = (platforms[0][0]+platforms[0][3])/2;
         // This reserved volume is bounded and belongs exclusively to this stage.
         // Clear it after a process restart as well as when changing a layout seed.
         var pos = new BlockPos.Mutable();

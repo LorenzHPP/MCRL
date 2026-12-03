@@ -1,0 +1,8 @@
+{
+  "discipline": "parkour", "stage": 7, "seed": 47186,
+  "track": "jump_chain", "validation_track": "jump_chain_validation", "test_track": "jump_chain_test",
+  "mode": "spatial", "target_vector": false, "action_version": 2, "ticks": 2, "episode_ticks": 160,
+  "decisions": 8192, "rollout": 512, "device": "cpu",
+  "reward": {"progress": 1.5, "landing": 10.0, "checkpoint": 20.0, "finish": 100.0,
+             "fall": -3.0, "time": -0.02}
+}

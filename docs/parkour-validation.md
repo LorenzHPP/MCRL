@@ -97,6 +97,12 @@ Replay Mod 1.21-2.6.28 and Flashback 0.35.2 both captured all 13 exact archived 
 
 The first-person CUDA smoke test consumed four 84 × 84 grayscale frames per observation, checked frame continuity and completed 64 PPO decisions in Minecraft on the RTX 4060. The optimizer changed the CNN weights and a saved checkpoint reloaded with the same deterministic action. This run measures integration and checkpoint fidelity. The longer vision configuration is available for skill training.
 
+## Three-jump course checks
+
+The `parkour-jump-chain.json` preset starts on a four-platform course with gaps of one, one and two blocks. The last platform is narrower. The validation variant shifts that platform laterally and the test variant also widens the middle gap. Each pristine start jitters the player's position while retaining the geometry for that variant.
+
+Before PPO started, the geometric reference played two seeds from each variant at two ticks per decision in the local Minecraft client. All six attempts landed on platforms 1, 2 and 3 in order. The training and validation attempts finished in 48 simulation ticks and the test attempts finished in 52. The feasibility archive was recorded independently from the PPO training and evaluation archives.
+
 ## Implementation references
 
 - The existing loopback bridge retains a client/server tick handshake. [CraftGround tick synchronizer](https://github.com/yhs0602/CraftGround/blob/1b3d12c87f0d7e83dad1692724141884b02441b6/minecraft/mc121/src/main/java/com/kyhsgeekcode/minecraftenv/TickSynchronizer.kt)

@@ -24,7 +24,8 @@ def test_legacy_camera_version_and_current_presets():
         action_version({"action_version":3})
 
 
-@pytest.mark.parametrize("filename", ["parkour-pilot.json", "parkour-curriculum.json", "parkour-long.json"])
+@pytest.mark.parametrize("filename", ["parkour-pilot.json", "parkour-curriculum.json",
+                                     "parkour-long.json", "parkour-jump-chain.json"])
 def test_spatial_presets_use_local_sensors_without_target_hint(filename):
     from mcrl.parkour import ParkourEnv
 

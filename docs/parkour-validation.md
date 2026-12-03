@@ -15,6 +15,10 @@ Paired trajectories compare the same interval and seed, 47181. World time, both 
 
 Eight ticks of walking forward covered 1.4693 blocks. Sprinting covered 1.9101 and sneaking forward covered 0.5907. Four two-tick turns of +5 degrees/tick produced 40 degrees of yaw. The suite also checked backward movement, strafing in both directions, diagonal motion, wall contact, gap sensing and both observation modes using SB3's environment checker.
 
+### Camera steering
+
+A 24-tick input sequence in the 20 TPS client requested a fast turn, reversed direction, and then returned to neutral. The largest change in turn rate between two consecutive ticks fell from 30 degrees/tick in action version 1 to 2.5 degrees/tick in version 2. Two 0.8-second pauses produced a maximum difference of 0.0 degrees across the recorded turns. Both steering versions and the paused version reproduced with zero measured trajectory difference. The airborne pause checks also reproduced unchanged jump trajectories at both decision intervals.
+
 ## Recorder throughput
 
 Three paired, seeded reference jumps used the same 31 decisions each. The order alternated between recording enabled and disabled. Median throughput was 9.92 decisions/s with recording and 9.96 without it. Frozen-state OBSERVE round trips took about 16.6 ms. These measurements include client scheduling and finite-sample noise. They do not isolate network transit time.

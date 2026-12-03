@@ -10,13 +10,34 @@ import numpy as np
 from stable_baselines3.common.env_checker import check_env
 from . import replay
 from .env import config
-from .parkour import DEFAULT, ParkourEnv, reference_action
+from .parkour import ACTION_VERSION, DEFAULT, LEGACY_ACTION_VERSION, ParkourEnv, action_version, reference_action
 from .playback import play
 
 
 def require(condition, message):
     if not condition:
         raise RuntimeError(message)
+
+
+def camera_trace(port, settings, recorder, version, delay):
+    commands = [4]*6 + [3]*12 + [0]*6
+    env = ParkourEnv({**settings,"action_version":version,"ticks":1,"episode_ticks":len(commands)},
+                     port=port,track="movement",recorder=recorder)
+    try:
+        env.reset(options={"map_seed":47181})
+        episode = recorder.episode
+        headings = [env.sample["yaw"]]
+        for i,command in enumerate(commands,1):
+            env.step([0,0,0,0,0,command])
+            headings.append(env.sample["yaw"])
+            if delay and i in (6,18):
+                time.sleep(delay)
+                state = env.client.request("OBSERVE",episode=env.episode)
+                require(state["sample"]==env.sample and state["tick"]==state["server_tick"]==env.tick,
+                        "A paused turn advanced the simulation")
+        return episode,np.diff(headings)
+    finally:
+        env.close()
 
 
 def validate(port, destination):
@@ -95,9 +116,10 @@ def validate(port, destination):
                     env.step(action)
                 delta = np.array(env.sample["pos"])-start
                 effects[name] = [*delta.tolist(),env.sample["yaw"]]
+            expected_turn = 37.5 if action_version(settings)==ACTION_VERSION else 40.
             require(effects["sprint"][2]>effects["walk"][2]>effects["sneak"][2]>0 and effects["back"][2]<0 and
                     effects["left"][0]>0>effects["right"][0] and effects["diagonal"][0]>0 and
-                    effects["diagonal"][2]>0 and abs(effects["turn"][3]-40)<1e-5,"Key effects mismatch")
+                    effects["diagonal"][2]>0 and abs(effects["turn"][3]-expected_turn)<1e-5,"Key effects mismatch")
             env.reset(options={"map_seed":47181})
             for _ in range(20):
                 env.step([0,2,0,0,0,0])
@@ -107,6 +129,18 @@ def validate(port, destination):
         finally:
             env.close()
         measured["controls"] = effects
+        legacy_id,legacy = camera_trace(port,settings,recorder,LEGACY_ACTION_VERSION,0)
+        smooth_id,smooth = camera_trace(port,settings,recorder,ACTION_VERSION,0)
+        paused_id,paused = camera_trace(port,settings,recorder,ACTION_VERSION,.8)
+        ids.extend((legacy_id,smooth_id,paused_id))
+        expected = [2.5,5,7.5,10,12.5,15] + list(np.arange(12.5,-15.1,-2.5)) + [-12.5,-10,-7.5,-5,-2.5,0]
+        np.testing.assert_allclose(smooth,expected,rtol=0,atol=1e-5)
+        np.testing.assert_allclose(legacy,[15]*6+[-15]*12+[0]*6,rtol=0,atol=1e-5)
+        np.testing.assert_array_equal(paused,smooth)
+        measured["camera_turns"] = dict(legacy_rates=legacy.tolist(),smooth_rates=smooth.tolist(),
+            legacy_max_rate_change=float(max(abs(np.diff(legacy,prepend=0)))),
+            smooth_max_rate_change=float(max(abs(np.diff(smooth,prepend=0)))),
+            max_paused_difference=float(max(abs(paused-smooth))))
     finally:
         recorder.close()
     measured["playback"] = [play(archive,i,port) for i in ids]

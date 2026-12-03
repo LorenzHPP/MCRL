@@ -1,7 +1,7 @@
 {
   "discipline": "parkour", "stage": 1, "seed": 47182,
   "track": "movement", "validation_track": "jump_validation", "test_track": "jump_test",
-  "mode": "spatial", "target_vector": false, "ticks": 2, "episode_ticks": 160,
+  "mode": "spatial", "target_vector": false, "action_version": 2, "ticks": 2, "episode_ticks": 160,
   "decisions": 8192, "rollout": 512, "device": "cpu",
   "curriculum": {"window": 20, "threshold": 0.8, "catalog": "configs/certified-courses.json"},
   "reward": {"progress": 1.0, "landing": 10.0, "checkpoint": 20.0, "finish": 100.0,

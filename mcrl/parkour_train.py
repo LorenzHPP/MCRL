@@ -14,7 +14,7 @@ from stable_baselines3 import PPO
 from stable_baselines3.common.callbacks import BaseCallback
 from . import replay
 from .env import config
-from .parkour import ACTION_VERSION, OBS_VERSION, DEFAULT, ParkourEnv, reference_action
+from .parkour import OBS_VERSION, DEFAULT, ParkourEnv, action_version, reference_action
 from .curriculum import fingerprint
 from .parkour_validate import validate
 from .train import CheckpointPPO, append, save_json
@@ -24,7 +24,7 @@ class ParkourPPO(CheckpointPPO):
     def train(self):
         env = self.env.envs[0].unwrapped
         curriculum = getattr(env,"curriculum",None)
-        self.mcrl = dict(config=env.settings,obs_version=OBS_VERSION,action_version=ACTION_VERSION,
+        self.mcrl = dict(config=env.settings,obs_version=OBS_VERSION,action_version=action_version(env.settings),
                          stage=curriculum.stage if curriculum else env.settings["stage"],policy_step=self.num_timesteps,model=env.model,
                          seed_state=env.np_random.bit_generator.state)
         if curriculum:
@@ -131,6 +131,7 @@ def evaluate(agent, model, settings, port, track, count, recorder, courses=None,
 def run(settings, directory, port, resume=False):
     if settings["decisions"] % settings["rollout"] or settings["rollout"] % 64:
         raise ValueError("Use complete rollouts and minibatches")
+    version = action_version(settings)
     directory.mkdir(parents=True,exist_ok=resume)
     commit = subprocess.check_output(["git","rev-parse","HEAD"],text=True).strip()
     torch.set_num_threads(2)
@@ -140,7 +141,7 @@ def run(settings, directory, port, resume=False):
             raise ValueError("Incompatible experiment")
     else:
         manifest = dict(commit=commit,config=settings,torch=torch.__version__,obs_version=OBS_VERSION,
-                        action_version=ACTION_VERSION,replay_version=replay.VERSION)
+                        action_version=version,replay_version=replay.VERSION)
         save_json(directory/"manifest.json",manifest)
     acceptance = directory / "acceptance"
     if not (acceptance/"validation.json").exists() and not (directory/"accepted.json").exists():
@@ -156,7 +157,7 @@ def run(settings, directory, port, resume=False):
             files = sorted((directory/"checkpoints").glob("ppo-*.zip"))
             source = files[-1] if files else directory/"initial.zip"
             model = ParkourPPO.load(source,env=env,device=settings["device"])
-            if model.mcrl["obs_version"]!=OBS_VERSION or model.mcrl["action_version"]!=ACTION_VERSION:
+            if model.mcrl["obs_version"]!=OBS_VERSION or model.mcrl["action_version"]!=version:
                 raise ValueError("Incompatible model")
             env.decisions = env.policy_step = model.num_timesteps
             if "seed_state" in model.mcrl:

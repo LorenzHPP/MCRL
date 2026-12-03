@@ -1,7 +1,7 @@
 {
   "discipline": "parkour", "stage": 2, "seed": 47183,
   "track": "first_jump", "validation_track": "jump_validation", "test_track": "jump_test",
-  "mode": "vision", "target_vector": false, "ticks": 1, "episode_ticks": 96,
+  "mode": "vision", "target_vector": false, "action_version": 2, "ticks": 1, "episode_ticks": 96,
   "decisions": 8192, "rollout": 512, "device": "cuda",
   "reward": {"progress": 0.3, "landing": 10.0, "checkpoint": 20.0, "finish": 100.0,
              "fall": -20.0, "time": -0.01}

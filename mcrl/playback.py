@@ -3,7 +3,7 @@ import argparse
 import sqlite3
 import numpy as np
 
-from .parkour import ParkourEnv, unpack
+from .parkour import LEGACY_ACTION_VERSION, ParkourEnv, unpack
 from .env import IceboatEnv
 from .replay import read_episode
 
@@ -12,7 +12,10 @@ def play(path, episode, port):
     with sqlite3.connect(f"file:{path}?mode=ro", uri=True) as db:
         header,outcome,frames = read_episode(db,episode)
     env_type = {"parkour":ParkourEnv,"iceboat":IceboatEnv}[header["discipline"]]
-    env = env_type({**header["config"],"ticks":1},port=port,track=header["track"])
+    settings = {**header["config"],"ticks":1}
+    if header["discipline"]=="parkour":
+        settings["action_version"] = header.get("action_version",LEGACY_ACTION_VERSION)
+    env = env_type(settings,port=port,track=header["track"])
     maximum = 0.
     try:
         env.reset(options={"map_seed":header["seed"]})

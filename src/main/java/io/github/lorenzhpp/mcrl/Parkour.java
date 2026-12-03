@@ -83,7 +83,7 @@ record Parkour(String name, int origin, int width, int edge, int gap, boolean mo
                 Math.abs(p.getY()-FLOOR-1) < 1e-5 && Math.abs(p.getZ()-startZ()) < 1e-4 &&
                 p.getVelocity().horizontalLengthSquared() < 1e-12;
     }
-    static void keys(MinecraftClient mc, int action, boolean turn) {
+    static void keys(MinecraftClient mc, int action) {
         var o = mc.options;
         o.forwardKey.setPressed((action & 1) != 0);
         o.backKey.setPressed((action & 2) != 0);
@@ -92,8 +92,6 @@ record Parkour(String name, int origin, int width, int edge, int gap, boolean mo
         o.sprintKey.setPressed((action & 16) != 0);
         o.jumpKey.setPressed((action & 32) != 0);
         o.sneakKey.setPressed((action & 64) != 0);
-        if (turn && (action >> 7) != 0)
-            mc.player.changeLookDirection(TURN[action >> 7] / .15, 0);
     }
     private int support(MinecraftClient mc) {
         var p = mc.player;

@@ -4,7 +4,7 @@ import json
 from pathlib import Path
 from .curriculum import fingerprint
 from .env import config
-from .parkour import DEFAULT, ParkourEnv, reference_action
+from .parkour import DEFAULT, LEGACY_ACTION_VERSION, ParkourEnv, reference_action
 from .replay import Recorder
 from .train import save_json
 
@@ -13,7 +13,7 @@ def certify(port,directory,per_split,start_stage=1,end_stage=9):
     directory.mkdir(parents=True,exist_ok=True)
     catalog = directory/"catalog.json"
     records = json.loads(catalog.read_text())["courses"] if catalog.exists() else []
-    settings = {**config(DEFAULT),"episode_ticks":280,"ticks":1}
+    settings = {**config(DEFAULT),"episode_ticks":280,"ticks":1,"action_version":LEGACY_ACTION_VERSION}
     recorder = Recorder(directory/"feasibility.sqlite3")
     try:
         for stage in range(start_stage,end_stage+1):

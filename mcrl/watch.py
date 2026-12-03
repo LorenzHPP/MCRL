@@ -5,7 +5,7 @@ from pathlib import Path
 import time
 from stable_baselines3 import PPO
 from .curriculum import Curriculum
-from .parkour import ACTION_VERSION, OBS_VERSION
+from .parkour import OBS_VERSION, action_version
 from .parkour_train import evaluate
 from .replay import Recorder
 from .train import save_json
@@ -26,7 +26,7 @@ def watch(run,models,port,count,output=None):
     results=[]
     for model in agents:
         metadata=model.mcrl
-        if (metadata["obs_version"]!=OBS_VERSION or metadata["action_version"]!=ACTION_VERSION or
+        if (metadata["obs_version"]!=OBS_VERSION or metadata["action_version"]!=action_version(metadata["config"]) or
                 metadata["config"]["mode"]!=settings["mode"] or
                 metadata["config"].get("target_vector")!=settings.get("target_vector")):
             raise ValueError("Selected model has incompatible observations or actions")
@@ -34,7 +34,9 @@ def watch(run,models,port,count,output=None):
     recorder=Recorder(archive)
     try:
         for path,model in zip(models,agents):
-            result=evaluate(path.stem,model,settings,port,track,len(courses) if courses else count,recorder,courses)
+            # Compare the same starts while keeping each policy's original steering.
+            model_settings = {**settings,"action_version":model.mcrl["action_version"]}
+            result=evaluate(path.stem,model,model_settings,port,track,len(courses) if courses else count,recorder,courses)
             results.append(dict(result,archive=str(archive)))
     finally:
         recorder.close()

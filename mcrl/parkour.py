@@ -16,7 +16,15 @@ from .curriculum import Curriculum, fingerprint
 
 DEFAULT = Path(__file__).resolve().parents[1] / "configs" / "parkour-pilot.json"
 DIMS = (3, 3, 2, 2, 2, 5)
-ACTION_VERSION = OBS_VERSION = 1
+ACTION_VERSION = 2
+LEGACY_ACTION_VERSION = OBS_VERSION = 1
+
+
+def action_version(settings):
+    version = settings.get("action_version",LEGACY_ACTION_VERSION)
+    if type(version) is not int or version not in (LEGACY_ACTION_VERSION,ACTION_VERSION):
+        raise ValueError(f"Unsupported Parkour action version {version}")
+    return version
 
 
 def pack(action):
@@ -105,6 +113,7 @@ class ParkourEnv(gym.Env):
 
     def __init__(self, settings=None, *, port=47182, track=None, recorder=None):
         self.settings = settings or config(DEFAULT)
+        self.action_version = action_version(self.settings)
         self.track = track or self.settings["track"]
         self.mode = self.settings["mode"]
         if self.mode not in ("spatial","telemetry","vision") or self.settings["ticks"] not in (1,2):
@@ -167,7 +176,9 @@ class ParkourEnv(gym.Env):
         elif start_seed is None:
             start_seed = int(self.np_random.integers(0,2**31))
         s = self.client.request("RESET",discipline="parkour",track=self.track,seed=start_seed,
-                                mode=self.mode,limit=self.settings["episode_ticks"])
+                                mode=self.mode,limit=self.settings["episode_ticks"],action_version=self.action_version)
+        if s.get("action_version",LEGACY_ACTION_VERSION)!=self.action_version:
+            raise BridgeError("Parkour action version mismatch. Launch the matching Minecraft mod")
         self.episode = s["episode"]
         self.geometry = s["geometry"]
         if selected and fingerprint(self.geometry)!=selected["geometry_sha256"]:
@@ -183,7 +194,7 @@ class ParkourEnv(gym.Env):
         if self.recorder:
             self.recorder.begin(dict(discipline="parkour",track=self.track,seed=start_seed,start=self.sample,
                 geometry=self.geometry,model=self.model,policy_step=self.policy_step,decision=self.decisions,
-                stage=self.geometry.get("stage",self.settings["stage"]),config=self.settings,obs_version=OBS_VERSION,action_version=ACTION_VERSION,
+                stage=self.geometry.get("stage",self.settings["stage"]),config=self.settings,obs_version=OBS_VERSION,action_version=self.action_version,
                 reward_names=sorted(self.settings["reward"])))
         return self.observation(self.sample), {"seed": start_seed}
 

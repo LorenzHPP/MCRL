@@ -7,12 +7,14 @@ import java.util.concurrent.*;
 import net.fabricmc.api.ClientModInitializer;
 import net.minecraft.client.MinecraftClient;
 import net.minecraft.client.gui.screen.TitleScreen;
+import net.minecraft.entity.Entity;
 import net.minecraft.entity.vehicle.BoatEntity;
 import net.minecraft.registry.RegistryKeys;
 import net.minecraft.resource.DataConfiguration;
 import net.minecraft.server.integrated.IntegratedServer;
 import net.minecraft.util.WorldSavePath;
 import net.minecraft.util.hit.HitResult;
+import net.minecraft.util.math.MathHelper;
 import net.minecraft.util.math.Vec3d;
 import net.minecraft.world.*;
 import net.minecraft.world.gen.*;
@@ -26,7 +28,12 @@ public final class Mcrl implements ClientModInitializer {
     static final String WORLD = VIEWER ? "MCRL-Replay-v1" : PARKOUR ? "MCRL-Parkour-v1" : "MCRL-Iceboat-v1";
     private static Parkour parkour;
     private static long resetSeed;
-    private static boolean spatial, grounded;
+    private static boolean spatial, grounded, vision;
+    private static int parkourActionVersion = 1;
+    private static float turnRate, cameraFrom, cameraTo;
+    private static long cameraTurnStarted;
+    private static final float MAX_TURN_ACCELERATION = 2.5f;
+    private static final long RENDER_TURN_NANOS = TimeUnit.SECONDS.toNanos(1) / Math.max(1,RATE);
     private static int reachedPlatform, fallY;
     private static final boolean ENABLED = Boolean.getBoolean("mcrl.enabled");
     private static boolean booted, locked, serverRunning, clientRunning;
@@ -132,7 +139,7 @@ public final class Mcrl implements ClientModInitializer {
                     result.addProperty("discipline", DISCIPLINE);
                     result.addProperty("world", WORLD);
                     result.addProperty("tick_rate",RATE);
-                    result.addProperty("action_version", 1);
+                    result.addProperty("action_version", PARKOUR ? 2 : 1);
                     result.addProperty("observation_version", 1);
                     job.response().complete(result);
                     return;
@@ -147,7 +154,11 @@ public final class Mcrl implements ClientModInitializer {
                     var layout = PARKOUR ? Parkour.named(track,seed) : null;
                     int maxTicks = body.get("limit").getAsInt();
                     if (maxTicks < 1 || maxTicks > 10000) throw new IllegalArgumentException("Invalid tick limit");
+                    int actionVersion = PARKOUR && body.has("action_version") ? body.get("action_version").getAsInt() : 1;
+                    if (actionVersion != 1 && actionVersion != 2)
+                        throw new IllegalArgumentException("Unsupported Parkour action version");
                     release(mc);
+                    parkourActionVersion = actionVersion;
                     owner = mc.getServer();
                     var server = owner;
                     var playerId = mc.player.getUuid();
@@ -157,10 +168,11 @@ public final class Mcrl implements ClientModInitializer {
                     if (PARKOUR) fallY = layout.geometry().get("floor").getAsInt()-2;
                     resetSeed = seed;
                     String mode = body.has("mode") ? body.get("mode").getAsString() : "spatial";
-                    spatial = mode.equals("spatial") || mode.equals("vision");
+                    vision = mode.equals("vision");
+                    spatial = mode.equals("spatial") || vision;
                     if (PARKOUR) {
-                        mc.options.hudHidden=mode.equals("vision");
-                        if (mode.equals("vision")) mc.options.setPerspective(net.minecraft.client.option.Perspective.FIRST_PERSON);
+                        mc.options.hudHidden=vision;
+                        if (vision) mc.options.setPerspective(net.minecraft.client.option.Perspective.FIRST_PERSON);
                     }
                     limit = maxTicks;
                     episode++;
@@ -258,6 +270,8 @@ public final class Mcrl implements ClientModInitializer {
         mounted = null;
         owner = null;
         action = 0;
+        turnRate = 0;
+        cameraTurnStarted = 0;
     }
     private static void complete(JsonObject result) {
         pending.response().complete(result);
@@ -265,7 +279,7 @@ public final class Mcrl implements ClientModInitializer {
     }
     private static void keys(MinecraftClient mc, int value) {
         if (PARKOUR) {
-            Parkour.keys(mc,value,locked);
+            Parkour.keys(mc,value);
             return;
         }
         mc.options.forwardKey.setPressed(value == 1 || value == 5 || value == 6);
@@ -278,8 +292,33 @@ public final class Mcrl implements ClientModInitializer {
         if (owner == null) return true;
         if (locked && (clientTicks >= target || clientTicks != serverTicks)) return false;
         keys(mc, locked ? action : 0);
+        if (PARKOUR && locked && mc.player != null) applyParkourTurn(mc);
         clientRunning = true;
         return true;
+    }
+
+    private static void applyParkourTurn(MinecraftClient mc) {
+        float requested = Parkour.TURN[action >> 7];
+        turnRate = parkourActionVersion == 2 ? turnRate +
+                MathHelper.clamp(requested - turnRate, -MAX_TURN_ACCELERATION, MAX_TURN_ACCELERATION) : requested;
+        if (turnRate == 0) return;
+        long now = System.nanoTime();
+        cameraFrom = renderParkourYaw(mc.player.getYaw(), now);
+        mc.player.changeLookDirection(turnRate / .15, 0);
+        cameraTo = mc.player.getYaw();
+        cameraTurnStarted = now;
+    }
+
+    private static float renderParkourYaw(float yaw, long now) {
+        if (cameraTurnStarted == 0 || now - cameraTurnStarted >= RENDER_TURN_NANOS) return yaw;
+        float progress = (float)(now - cameraTurnStarted) / RENDER_TURN_NANOS;
+        return MathHelper.lerpAngleDegrees(progress, cameraFrom, cameraTo);
+    }
+
+    public static synchronized float cameraYaw(Entity entity, float yaw) {
+        // The vision policy samples a tick-aligned framebuffer, independent of trainer latency.
+        if (!PARKOUR || !locked || vision || entity != MinecraftClient.getInstance().player) return yaw;
+        return renderParkourYaw(yaw, System.nanoTime());
     }
 
     public static synchronized void afterClient(MinecraftClient mc) {
@@ -356,6 +395,7 @@ public final class Mcrl implements ClientModInitializer {
         reply.addProperty("world_time", serverTime);
         reply.addProperty("end", end);
         if (PARKOUR) {
+            reply.addProperty("action_version", parkourActionVersion);
             if (clientTicks == 0) reply.add("geometry",parkour.geometry());
             reply.add("sample", parkour.sample(mc,action,spatial));
         } else {

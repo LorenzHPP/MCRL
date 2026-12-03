@@ -2,6 +2,6 @@
   "required": true,
   "package": "io.github.lorenzhpp.mcrl.mixin",
   "compatibilityLevel": "JAVA_21",
-  "client": ["ClientTicks", "ServerTicks"],
+  "client": ["ClientTicks", "ServerTicks", "CameraYaw"],
   "injectors": {"defaultRequire": 1}
 }

@@ -3,7 +3,7 @@ import numpy as np
 import pytest
 
 from mcrl.env import config
-from mcrl.parkour import DEFAULT, ParkourScore, pack, unpack, DIMS
+from mcrl.parkour import ACTION_VERSION, DEFAULT, LEGACY_ACTION_VERSION, ParkourScore, action_version, pack, unpack, DIMS
 from mcrl import replay
 
 
@@ -15,6 +15,13 @@ def frame(z=0., **kw):
 def test_actions_round_trip():
     for action in np.ndindex(*DIMS):
         assert tuple(unpack(pack(action))) == action
+
+
+def test_legacy_camera_version_and_current_presets():
+    assert action_version({}) == LEGACY_ACTION_VERSION == 1
+    assert action_version(config(DEFAULT)) == ACTION_VERSION == 2
+    with pytest.raises(ValueError,match="Unsupported Parkour action version"):
+        action_version({"action_version":3})
 
 
 @pytest.mark.parametrize("filename", ["parkour-pilot.json", "parkour-curriculum.json", "parkour-long.json"])
@@ -119,6 +126,7 @@ def test_parkour_optimizer_checkpoint_metadata_and_resume(tmp_path):
     model.learn(4)
     saved = ParkourPPO.load(tmp_path/"checkpoints"/"ppo-00000004.zip",env=env)
     assert saved.mcrl["stage"]==2 and saved.mcrl["config"]==env.settings
+    assert saved.mcrl["action_version"]==ACTION_VERSION
     assert saved.num_timesteps==saved.mcrl["policy_step"]==4
     saved.learn(4,reset_num_timesteps=False)
     assert (tmp_path/"checkpoints"/"ppo-00000008.zip").is_file()

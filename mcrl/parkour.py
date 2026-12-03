@@ -9,6 +9,7 @@ from . import replay
 from .bridge import BridgeError, Client
 from .env import config
 from .iceboat import body_frame
+from .curriculum import Curriculum, fingerprint
 
 DEFAULT = Path(__file__).resolve().parents[1] / "configs" / "parkour-pilot.json"
 DIMS = (3, 3, 2, 2, 2, 5)
@@ -34,13 +35,19 @@ class ParkourScore:
         self.geometry = geometry
         self.weights = weights
         self.previous = start
+        self.reached = 0
+        self.routes = geometry.get("routes",[[1],[]])
+        self.visited = {0}
         self.closest = self.distance(start)
         self.ended = False
 
     def distance(self, f):
         x,y,z = f["pos"]
-        left,floor,near,right,_,far = self.geometry["platforms"][-1]
-        return math.hypot(max(left-x,0,x-right-1), max(near-z,0,z-far-1))
+        distances = []
+        for idx in self.routes[self.reached]:
+            left,floor,near,right,_,far = self.geometry["platforms"][idx]
+            distances.append(math.hypot(max(left-x,0,x-right-1), max(near-z,0,z-far-1)))
+        return min(distances,default=0.)
 
     def tick(self, f, timeout):
         if self.ended:
@@ -64,13 +71,25 @@ class ParkourScore:
             distance = self.distance(f)
             parts["progress"] = max(0., self.closest-distance) * self.weights["progress"]
             self.closest = min(self.closest,distance)
-            if f["ground"] and f["support"] == 1 and (landed or self.geometry["movement"]):
-                if landed:
-                    parts["landing"] = self.weights["landing"]
-                parts["finish"] = self.weights["finish"]
-                events |= replay.TARGET | replay.FINISH
-                outcome = "finish"
-            elif timeout:
+            platform = f["support"]
+            if f["ground"] and platform>=0 and platform!=self.reached and (landed or self.geometry["movement"]):
+                if platform not in self.routes[self.reached] or platform in self.visited:
+                    outcome = "invalid"
+                else:
+                    self.reached = platform
+                    self.visited.add(platform)
+                    if landed:
+                        parts["landing"] = self.weights["landing"]
+                    events |= replay.TARGET
+                    if platform==len(self.geometry["platforms"])-1:
+                        parts["finish"] = self.weights["finish"]
+                        events |= replay.FINISH
+                        outcome = "finish"
+                    else:
+                        parts["checkpoint"] = self.weights["checkpoint"]
+                        events |= replay.CHECKPOINT
+                        self.closest = self.distance(f)
+            if not outcome and timeout:
                 events |= replay.TIMEOUT
                 outcome = "timeout"
         self.previous = f
@@ -90,6 +109,7 @@ class ParkourEnv(gym.Env):
         self.port = port
         self.client = None
         self.recorder = recorder
+        self.curriculum = Curriculum(self.settings) if "curriculum" in self.settings and track is None else None
         self.decisions = self.policy_step = 0
         self.model = "validation"
         self.action_space = gym.spaces.MultiDiscrete(DIMS)
@@ -110,7 +130,8 @@ class ParkourEnv(gym.Env):
             values.extend(np.asarray(f["rays"])/6)
             values.extend(np.asarray(f["edges"])/4)
         if self.settings["target_vector"]:
-            x,y,z,x2,_,z2 = self.geometry["platforms"][-1]
+            targets = self.score.routes[self.score.reached]
+            x,y,z,x2,_,z2 = self.geometry["platforms"][targets[0] if targets else -1]
             vector = np.array([(x+x2+1)/2,y+1,(z+z2+1)/2])-f["pos"]
             values.extend(body_frame(vector,yaw)/16)
         return np.clip(np.asarray(values,dtype=np.float32),-1,1)
@@ -120,12 +141,19 @@ class ParkourEnv(gym.Env):
         if self.client is None:
             self.client = Client(self.port)
         start_seed = (options or {}).get("map_seed")
-        if start_seed is None:
+        selected = None
+        if self.curriculum and start_seed is None:
+            selected = self.curriculum.choose(self.np_random)
+            self.track = f"stage-{selected['stage']}"
+            start_seed = selected["seed"]
+        elif start_seed is None:
             start_seed = int(self.np_random.integers(0,2**31))
         s = self.client.request("RESET",discipline="parkour",track=self.track,seed=start_seed,
                                 mode=self.mode,limit=self.settings["episode_ticks"])
         self.episode = s["episode"]
         self.geometry = s["geometry"]
+        if selected and fingerprint(self.geometry)!=selected["geometry_sha256"]:
+            raise BridgeError("Course differs from its vanilla feasibility certificate")
         self.tick = s["tick"]
         self.world_time = s["world_time"]
         self.sample = s["sample"]
@@ -136,7 +164,7 @@ class ParkourEnv(gym.Env):
         if self.recorder:
             self.recorder.begin(dict(discipline="parkour",track=self.track,seed=start_seed,start=self.sample,
                 geometry=self.geometry,model=self.model,policy_step=self.policy_step,decision=self.decisions,
-                stage=self.settings["stage"],config=self.settings,obs_version=OBS_VERSION,action_version=ACTION_VERSION,
+                stage=self.geometry.get("stage",self.settings["stage"]),config=self.settings,obs_version=OBS_VERSION,action_version=ACTION_VERSION,
                 reward_names=sorted(self.settings["reward"])))
         return self.observation(self.sample), {"seed": start_seed}
 
@@ -171,10 +199,13 @@ class ParkourEnv(gym.Env):
             raise BridgeError("Parkour termination disagrees with game")
         if self.recorder and outcome:
             self.recorder.end(outcome)
+        if self.curriculum and outcome:
+            self.curriculum.record(outcome=="finish")
         self.history = [self.history[-1],code]
         info = dict(tick=self.tick,outcome=outcome,pos=f["pos"],speed=float(np.linalg.norm(f["vel"]))*20,
-                    reward_parts=totals,action=code,events=[row[2] for row in self.last_ticks])
-        return self.observation(prev),sum(totals.values()),outcome in ("finish","fall"),outcome=="timeout",info
+                    reward_parts=totals,action=code,events=[row[2] for row in self.last_ticks],
+                    stage=self.geometry.get("stage",self.settings["stage"]))
+        return self.observation(prev),sum(totals.values()),outcome in ("finish","fall","invalid"),outcome=="timeout",info
 
     def close(self):
         if self.recorder:
@@ -185,5 +216,15 @@ class ParkourEnv(gym.Env):
 
 
 def reference_action(env):
+    if "routes" in env.geometry:
+        targets = env.score.routes[env.score.reached]
+        box = env.geometry["platforms"][targets[-1] if getattr(env,"alternate",False) else targets[0]]
+        px,_,pz = env.sample["pos"]
+        tx, tz = (box[0]+box[3]+1)/2, (box[2]+box[5]+1)/2
+        wanted = math.degrees(math.atan2(px-tx,tz-pz))
+        delta = (wanted-env.sample["yaw"]+180)%360-180
+        turn = 0 if abs(delta)<2.5 else (2 if delta>0 else 1) if abs(delta)<10 else (4 if delta>0 else 3)
+        jump = not env.geometry["movement"] and env.sample["ground"] and env.sample["edges"][0]<.95
+        return [1,0,1,int(jump),0,turn]
     at_edge = env.sample["edges"][0] < .85 and env.sample["ground"]
     return [1,0,1,int(at_edge),0,0]

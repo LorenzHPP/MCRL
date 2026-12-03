@@ -40,7 +40,7 @@ def supervise(args):
             if status is None and (process is None or process.poll() is not None):
                 launcher = Path(__file__).resolve().parents[1]/"scripts"/"start-client.ps1"
                 cmd = ["powershell.exe","-NoProfile","-ExecutionPolicy","RemoteSigned","-File",str(launcher),
-                       "-Discipline","parkour","-Port",str(args.port)]
+                       "-Discipline","parkour","-Port",str(args.port),"-TickRate",str(args.tick_rate)]
                 if args.runtime:
                     cmd.extend(["-Runtime",str(args.runtime)])
                 if args.jdk:
@@ -79,6 +79,7 @@ if __name__=="__main__":
     parser.add_argument("--config",default=DEFAULT,type=Path)
     parser.add_argument("--run",type=Path,required=True)
     parser.add_argument("--port",default=47182,type=int)
+    parser.add_argument("--tick-rate",default=20,type=int,choices=range(20,121),metavar="20..120")
     parser.add_argument("--resume",action="store_true")
     parser.add_argument("--jdk",default=os.environ.get("JAVA_HOME"),type=Path)
     parser.add_argument("--runtime",type=Path)

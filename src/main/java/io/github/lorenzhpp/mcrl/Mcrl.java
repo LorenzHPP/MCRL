@@ -22,10 +22,12 @@ public final class Mcrl implements ClientModInitializer {
     private static final String DISCIPLINE = System.getProperty("mcrl.discipline", "iceboat");
     private static final boolean PARKOUR = DISCIPLINE.equals("parkour");
     private static final int RATE = Integer.getInteger("mcrl.rate",20);
-    static final String WORLD = PARKOUR ? "MCRL-Parkour-v1" : "MCRL-Iceboat-v1";
+    private static final boolean VIEWER = DISCIPLINE.equals("replay");
+    static final String WORLD = VIEWER ? "MCRL-Replay-v1" : PARKOUR ? "MCRL-Parkour-v1" : "MCRL-Iceboat-v1";
     private static Parkour parkour;
     private static long resetSeed;
     private static boolean spatial, grounded;
+    private static int reachedPlatform, fallY;
     private static final boolean ENABLED = Boolean.getBoolean("mcrl.enabled");
     private static boolean booted, locked, serverRunning, clientRunning;
     private static IntegratedServer owner;
@@ -43,7 +45,7 @@ public final class Mcrl implements ClientModInitializer {
     private static final double RANGE = 32;
 
     @Override public void onInitializeClient() {
-        if (!PARKOUR && !DISCIPLINE.equals("iceboat")) throw new IllegalArgumentException(DISCIPLINE);
+        if (!PARKOUR && !VIEWER && !DISCIPLINE.equals("iceboat")) throw new IllegalArgumentException(DISCIPLINE);
         if (RATE < 20 || RATE > 120) throw new IllegalArgumentException("Expected 20..120 ticks/s");
         if (ENABLED) Bridge.listen(Integer.getInteger("mcrl.port", 47181));
     }
@@ -65,7 +67,7 @@ public final class Mcrl implements ClientModInitializer {
             loader.start(WORLD, () -> mc.setScreen(new TitleScreen()));
             return;
         }
-        var info = new LevelInfo(WORLD, PARKOUR ? GameMode.ADVENTURE : GameMode.CREATIVE, false, Difficulty.PEACEFUL, false,
+        var info = new LevelInfo(WORLD, VIEWER ? GameMode.SPECTATOR : PARKOUR ? GameMode.ADVENTURE : GameMode.CREATIVE, false, Difficulty.PEACEFUL, false,
                 new GameRules(), DataConfiguration.SAFE_MODE);
         loader.createAndStart(WORLD, info, new GeneratorOptions(47181L, false, false),
                 registries -> registries.get(RegistryKeys.WORLD_PRESET).getOrThrow(WorldPresets.FLAT)
@@ -109,8 +111,18 @@ public final class Mcrl implements ClientModInitializer {
         var body = job.body();
         String op = body.get("op").getAsString();
         try {
+            if (VIEWER && !op.equals("HEALTH_CHECK") && !op.equals("_DISCONNECT")) {
+                if (!ready(mc)) throw new IllegalStateException("Local viewer world unavailable");
+                switch (op) {
+                    case "VIEW_LOAD" -> Viewer.load(mc,job);
+                    case "VIEW_FRAME" -> job.response().complete(Viewer.frame(mc,body.getAsJsonArray("actors")));
+                    case "VIEW_CAPTURE" -> job.response().complete(Viewer.capture(mc,640,360));
+                    default -> throw new IllegalArgumentException("Unknown viewer operation");
+                }
+                return;
+            }
             switch (op) {
-                case "_DISCONNECT" -> { release(mc); return; }
+                case "_DISCONNECT" -> { if (VIEWER) Viewer.clear(mc); release(mc); return; }
                 case "HEALTH_CHECK" -> {
                     var result = new JsonObject();
                     result.addProperty("ready", ready(mc));
@@ -128,16 +140,18 @@ public final class Mcrl implements ClientModInitializer {
                     if (!DISCIPLINE.equals(requested)) throw new IllegalArgumentException("Wrong discipline: "+requested);
                     String track = body.get("track").getAsString();
                     var next = PARKOUR ? null : Course.named(track);
-                    var layout = PARKOUR ? Parkour.named(track) : null;
+                    long seed = body.get("seed").getAsLong();
+                    var layout = PARKOUR ? Parkour.named(track,seed) : null;
                     int maxTicks = body.get("limit").getAsInt();
                     if (maxTicks < 1 || maxTicks > 10000) throw new IllegalArgumentException("Invalid tick limit");
-                    long seed = body.get("seed").getAsLong();
                     release(mc);
                     owner = mc.getServer();
                     var server = owner;
                     var playerId = mc.player.getUuid();
                     course = next;
                     parkour = layout;
+                    reachedPlatform = 0;
+                    if (PARKOUR) fallY = layout.geometry().get("floor").getAsInt()-2;
                     resetSeed = seed;
                     spatial = !body.has("mode") || body.get("mode").getAsString().equals("spatial");
                     limit = maxTicks;
@@ -151,7 +165,7 @@ public final class Mcrl implements ClientModInitializer {
                         var world = server.getOverworld();
                         if (server.getTickManager().getTickRate() != RATE) server.getTickManager().setTickRate(RATE);
                         if (PARKOUR) {
-                            if (built.add(track)) layout.build(world);
+                            if (layout.route()!=null || built.add(track)) layout.build(world);
                             var player = Objects.requireNonNull(server.getPlayerManager().getPlayer(playerId));
                             layout.reset(world,player,seed);
                             return playerId;
@@ -255,9 +269,23 @@ public final class Mcrl implements ClientModInitializer {
             clientTicks++;
             var frame = parkour.sample(mc,action,spatial);
             boolean ground = frame.get("ground").getAsBoolean();
-            if ((parkour.movement() || !grounded) && frame.get("support").getAsInt() == 1) end = "finish";
-            else if (mc.player.getY() < Parkour.FLOOR-2) end = "fall";
-            else if (clientTicks >= limit) end = "timeout";
+            int platform = frame.get("support").getAsInt();
+            if ((parkour.movement() || !grounded) && ground && platform>=0 && platform!=reachedPlatform) {
+                var route = parkour.route();
+                if (route==null) {
+                    if (platform==1) end="finish";
+                } else {
+                    boolean allowed = false;
+                    for (int next : route.routes()[reachedPlatform]) if (next==platform) allowed=true;
+                    if (!allowed) end="invalid";
+                    else {
+                        reachedPlatform=platform;
+                        if (platform==route.platforms().length-1) end="finish";
+                    }
+                }
+            }
+            if (mc.player.getY() < fallY) end = "fall";
+            else if (end.isEmpty() && clientTicks >= limit) end = "timeout";
             grounded = ground;
             frames.add(frame);
             if (!end.isEmpty()) target = clientTicks;

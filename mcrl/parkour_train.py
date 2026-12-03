@@ -15,6 +15,7 @@ from stable_baselines3.common.callbacks import BaseCallback
 from . import replay
 from .env import config
 from .parkour import ACTION_VERSION, OBS_VERSION, DEFAULT, ParkourEnv, reference_action
+from .curriculum import fingerprint
 from .parkour_validate import validate
 from .train import CheckpointPPO, append, save_json
 
@@ -22,9 +23,12 @@ from .train import CheckpointPPO, append, save_json
 class ParkourPPO(CheckpointPPO):
     def train(self):
         env = self.env.envs[0].unwrapped
+        curriculum = getattr(env,"curriculum",None)
         self.mcrl = dict(config=env.settings,obs_version=OBS_VERSION,action_version=ACTION_VERSION,
-                         stage=env.settings["stage"],policy_step=self.num_timesteps,model=env.model,
+                         stage=curriculum.stage if curriculum else env.settings["stage"],policy_step=self.num_timesteps,model=env.model,
                          seed_state=env.np_random.bit_generator.state)
+        if curriculum:
+            self.mcrl["curriculum"] = curriculum.state()
         super().train()
         env.policy_step = self.num_timesteps
 
@@ -43,10 +47,10 @@ class Metrics(BaseCallback):
         if self.num_timesteps % 64 == 0 or info["outcome"]:
             save_json(self.directory/"live.json",dict(decisions=self.num_timesteps, tick=info["tick"],
                 action=info["action"],pos=info["pos"],speed=info["speed"],reward=self.episode_reward,
-                jumps=self.jumps,outcome=info["outcome"]))
+                jumps=self.jumps,outcome=info["outcome"],stage=info["stage"]))
         if info["outcome"]:
             append(self.directory/"episodes.jsonl",dict(step=self.num_timesteps,ticks=info["tick"],
-                    outcome=info["outcome"],reward=self.episode_reward,jumps=self.jumps))
+                    outcome=info["outcome"],reward=self.episode_reward,jumps=self.jumps,stage=info["stage"]))
             self.logger.record_mean("parkour/success",float(info["outcome"]=="finish"))
             self.episode_reward = 0.
             self.jumps = 0
@@ -74,7 +78,7 @@ def audit(path):
                 bytes_per_1000_decisions=path.stat().st_size*1000/max(1,decisions))
 
 
-def evaluate(agent, model, settings, port, track, count, recorder):
+def evaluate(agent, model, settings, port, track, count, recorder, courses=None):
     env = ParkourEnv(settings,port=port,track=track,recorder=recorder)
     env.model = agent
     env.policy_step = getattr(model,"num_timesteps",0)
@@ -82,7 +86,11 @@ def evaluate(agent, model, settings, port, track, count, recorder):
     try:
         for i in range(count):
             seed = settings["seed"] + (20000 if track==settings["test_track"] else 10000) + i
+            if courses:
+                seed = courses[i]["seed"]
             obs,_ = env.reset(options={"map_seed":seed})
+            if courses and fingerprint(env.geometry)!=courses[i]["geometry_sha256"]:
+                raise ValueError("Held-out course certificate mismatch")
             env.action_space.seed(seed)
             total = 0.
             while True:
@@ -139,6 +147,8 @@ def run(settings, directory, port, resume=False):
             if "seed_state" in model.mcrl:
                 env.np_random.bit_generator.state = model.mcrl["seed_state"]
                 model.get_env()._reset_seeds()
+            if env.curriculum and "curriculum" in model.mcrl:
+                env.curriculum.restore(model.mcrl["curriculum"])
         else:
             model = ParkourPPO("MlpPolicy",env,seed=settings["seed"],device=settings["device"],
                                n_steps=settings["rollout"],batch_size=64,verbose=0,
@@ -163,15 +173,21 @@ def run(settings, directory, port, resume=False):
         raise ValueError("Replay decision count differs from PPO")
     models = {"random":None,"rule":None,"initial":PPO.load(directory/"initial.zip"),"trained":model}
     evaluation_recorder = replay.Recorder(directory/"evaluation.sqlite3")
+    def compare(split):
+        track = settings[split+"_track"]
+        courses = None
+        if env.curriculum:
+            track = f"stage-{env.curriculum.stage}"
+            courses = env.curriculum.choices(env.curriculum.stage,split)
+        return [dict(evaluate(name,agent,settings,port,track,len(courses) if courses else 5,
+                              evaluation_recorder,courses),split=split) for name,agent in models.items()]
     try:
-        results = [evaluate(name,agent,settings,port,settings["validation_track"],5,evaluation_recorder)
-                   for name,agent in models.items()]
+        results = compare("validation")
         winner = max((r for r in results if models[r["agent"]] is not None),
                      key=lambda r:(r["success_rate"],-(r["mean_seconds"] or float("inf"))))
         models[winner["agent"]].save(directory/"best.zip")
-        save_json(directory/"best.json",dict(agent=winner["agent"],track=settings["validation_track"]))
-        results.extend(evaluate(name,agent,settings,port,settings["test_track"],5,evaluation_recorder)
-                       for name,agent in models.items())
+        save_json(directory/"best.json",dict(agent=winner["agent"],track=winner["track"]))
+        results.extend(compare("test"))
         save_json(directory/"evaluation.json",results)
     finally:
         evaluation_recorder.close()

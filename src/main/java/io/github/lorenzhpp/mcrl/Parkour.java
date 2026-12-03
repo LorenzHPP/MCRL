@@ -17,11 +17,18 @@ import net.minecraft.world.GameMode;
 import net.minecraft.world.RaycastContext;
 
 /** Axis-aligned full-block MVP courses. All coordinates in geometry are inclusive block bounds. */
-record Parkour(String name, int origin, int width, int edge, int gap, boolean movement) {
+record Parkour(String name, int origin, int width, int edge, int gap, boolean movement, Route route) {
     static final int FLOOR = 196;
     static final int[] TURN = {0, -5, 5, -15, 15};
 
-    static Parkour named(String name) {
+    Parkour(String name,int origin,int width,int edge,int gap,boolean movement) {
+        this(name,origin,width,edge,gap,movement,null);
+    }
+    static Parkour named(String name,long seed) {
+        if (name.matches("stage-[1-9]")) {
+            int stage = name.charAt(6)-'0';
+            return new Parkour(name,0,0,0,0,stage==1,Route.generate(stage,seed));
+        }
         return switch (name) {
             case "movement" -> new Parkour(name, 0, 4, 5, 0, true);
             case "first_jump" -> new Parkour(name, 20, 3, 5, 2, false);
@@ -32,8 +39,10 @@ record Parkour(String name, int origin, int width, int edge, int gap, boolean mo
     }
 
     int target() { return edge + gap + 1; }
-    double startX(long seed) { return origin + .5 + (new Random(seed).nextDouble() - .5) * .8; }
+    double startX(long seed) { return route==null ? origin + .5 + (new Random(seed).nextDouble() - .5) * .8 : route.start()[0]; }
+    double startZ() { return route==null ? .5 : route.start()[2]; }
     JsonObject geometry() {
+        if (route!=null) return route.geometry(name);
         var result = Bridge.JSON.toJsonTree(this).getAsJsonObject();
         result.addProperty("floor", FLOOR);
         result.addProperty("world_seed", 47181);
@@ -45,6 +54,10 @@ record Parkour(String name, int origin, int width, int edge, int gap, boolean mo
         return result;
     }
     void build(ServerWorld world) {
+        if (route!=null) {
+            route.build(world);
+            return;
+        }
         for (int x = origin-width; x <= origin+width; x++)
             for (int z = -4; z <= target()+5; z++)
                 if (z <= edge || z >= target())
@@ -61,13 +74,13 @@ record Parkour(String name, int origin, int width, int edge, int gap, boolean mo
         player.getHungerManager().setFoodLevel(20);
         player.setSprinting(false);
         player.fallDistance = 0;
-        player.teleport(world, startX(seed), FLOOR+1, .5, 0, 0);
+        player.teleport(world, startX(seed), FLOOR+1, startZ(), 0, 0);
         player.setVelocity(Vec3d.ZERO);
         player.velocityModified = true;
     }
     boolean atStart(ClientPlayerEntity p, long seed) {
         return p.isOnGround() && Math.abs(p.getX()-startX(seed)) < 1e-4 &&
-                Math.abs(p.getY()-FLOOR-1) < 1e-5 && Math.abs(p.getZ()-.5) < 1e-4 &&
+                Math.abs(p.getY()-FLOOR-1) < 1e-5 && Math.abs(p.getZ()-startZ()) < 1e-4 &&
                 p.getVelocity().horizontalLengthSquared() < 1e-12;
     }
     static void keys(MinecraftClient mc, int action, boolean turn) {
@@ -86,6 +99,17 @@ record Parkour(String name, int origin, int width, int edge, int gap, boolean mo
         var p = mc.player;
         if (!p.isOnGround()) return -1;
         Box feet = p.getBoundingBox().expand(-1e-7, 0, -1e-7);
+        if (route!=null) {
+            for (int id=0;id<route.platforms().length;id++) {
+                var b = route.platforms()[id];
+                if (Math.abs(feet.minY-b[4]-1)>1e-5 || feet.maxX<=b[0] || feet.minX>=b[3]+1 ||
+                        feet.maxZ<=b[2] || feet.minZ>=b[5]+1) continue;
+                var pos = new BlockPos(Math.max(b[0],(int)Math.floor(feet.minX)),b[4],
+                        Math.max(b[2],(int)Math.floor(feet.minZ)));
+                if (mc.world.getBlockState(pos).isFullCube(mc.world,pos)) return id;
+            }
+            return -1;
+        }
         if (Math.abs(feet.minY - (FLOOR+1)) > 1e-5) return -1;
         for (int x = (int)Math.floor(feet.minX); x <= Math.floor(feet.maxX); x++)
             for (int z = (int)Math.floor(feet.minZ); z <= Math.floor(feet.maxZ); z++) {

@@ -4,7 +4,7 @@ param(
     [string] $Jdk = $env:JAVA_HOME,
     [string] $Runtime = (Join-Path $env:LOCALAPPDATA 'MCRL\runtime'),
     [switch] $RepairAssets,
-    [ValidateSet('iceboat','parkour')] [string] $Discipline = 'iceboat',
+    [ValidateSet('iceboat','parkour','replay')] [string] $Discipline = 'iceboat',
     [ValidateRange(1,65535)] [int] $Port = 47181,
     [ValidateRange(20,120)] [int] $TickRate = 20
 )

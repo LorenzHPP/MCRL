@@ -1,0 +1,142 @@
+package io.github.lorenzhpp.mcrl;
+
+import com.google.gson.JsonArray;
+import com.google.gson.JsonObject;
+import com.mojang.authlib.GameProfile;
+import java.util.ArrayList;
+import java.util.Base64;
+import java.util.List;
+import java.util.UUID;
+import net.minecraft.block.Block;
+import net.minecraft.block.Blocks;
+import net.minecraft.client.MinecraftClient;
+import net.minecraft.client.network.OtherClientPlayerEntity;
+import net.minecraft.client.texture.NativeImage;
+import net.minecraft.client.util.ScreenshotRecorder;
+import net.minecraft.entity.Entity;
+import net.minecraft.entity.vehicle.BoatEntity;
+import net.minecraft.server.world.ServerWorld;
+import net.minecraft.text.Text;
+import net.minecraft.util.math.BlockPos;
+import net.minecraft.world.GameMode;
+
+/** Render archive poses only in the dedicated local spectator world. */
+final class Viewer {
+    private record Region(int[] bounds, Block block) {}
+    private static List<Region> previous = List.of();
+    private static final List<Entity> ghosts = new ArrayList<>();
+
+    static void clear(MinecraftClient mc) {
+        if (mc.world!=null) for (Entity actor:ghosts) mc.world.removeEntity(actor.getId(),Entity.RemovalReason.DISCARDED);
+        ghosts.clear();
+    }
+
+    private static Region region(JsonArray raw,Block material) {
+        int[] box = Bridge.JSON.fromJson(raw,int[].class);
+        if (box.length!=6) throw new IllegalArgumentException("Expected block bounds");
+        long volume=1;
+        for (int i=0;i<3;i++) {
+            if (Math.abs((long)box[i])>4096 || Math.abs((long)box[i+3])>4096 || box[i+3]<box[i])
+                throw new IllegalArgumentException("Invalid viewer region");
+            volume*=1L+box[i+3]-box[i];
+        }
+        if (volume>8192 || box[1]<-64 || box[4]>319) throw new IllegalArgumentException("Viewer region too large");
+        return new Region(box,material);
+    }
+
+    private static List<Region> geometry(JsonObject g) {
+        var regions=new ArrayList<Region>();
+        if (g.has("platforms")) {
+            for (var raw:g.getAsJsonArray("platforms")) regions.add(region(raw.getAsJsonArray(),Blocks.SMOOTH_STONE));
+            for (String key:new String[]{"wall","obstacle"})
+                if (g.has(key) && g.getAsJsonArray(key).size()==6) regions.add(region(g.getAsJsonArray(key),Blocks.STONE));
+        } else {
+            int x=g.get("originX").getAsInt(), z=g.get("originZ").getAsInt();
+            int dx=g.get("dx").getAsInt(), dz=g.get("dz").getAsInt();
+            int w=g.get("halfWidth").getAsInt(), len=g.get("length").getAsInt(), y=g.get("floor").getAsInt();
+            if (w<1 || w>16 || len<1 || len>200 || Math.abs(dx)+Math.abs(dz)!=1)
+                throw new IllegalArgumentException("Invalid iceboat geometry");
+            for (int lateral=-w-1;lateral<=w+1;lateral++) {
+                int x1=x-4*dx+dz*lateral, z1=z-4*dz-dx*lateral;
+                int x2=x+(len+5)*dx+dz*lateral, z2=z+(len+5)*dz-dx*lateral;
+                int[] bounds={Math.min(x1,x2),y,Math.min(z1,z2),Math.max(x1,x2),y,Math.max(z1,z2)};
+                regions.add(region(Bridge.JSON.toJsonTree(bounds).getAsJsonArray(),Blocks.BLUE_ICE));
+                if (Math.abs(lateral)>w) {
+                    bounds[1]=bounds[4]=y+1;
+                    regions.add(region(Bridge.JSON.toJsonTree(bounds).getAsJsonArray(),Blocks.STONE));
+                }
+            }
+        }
+        if (regions.isEmpty() || regions.size()>64) throw new IllegalArgumentException("Invalid course size");
+        return regions;
+    }
+
+    static void load(MinecraftClient mc,Bridge.Request job) {
+        var regions=geometry(job.body().getAsJsonObject("geometry"));
+        clear(mc);
+        mc.options.hudHidden=true;
+        var server=mc.getServer();
+        UUID playerId=mc.player.getUuid();
+        server.execute(()->{
+            try {
+                ServerWorld world=server.getOverworld();
+                for (var r:previous) Route.fill(world,r.bounds,Blocks.AIR);
+                for (var r:regions) Route.fill(world,r.bounds,r.block);
+                previous=regions;
+                int x1=4096,z1=4096,x2=-4096,z2=-4096,y=-64;
+                for (var r:regions) {
+                    int[] b=r.bounds;
+                    x1=Math.min(x1,b[0]); z1=Math.min(z1,b[2]); x2=Math.max(x2,b[3]); z2=Math.max(z2,b[5]); y=Math.max(y,b[4]);
+                }
+                double cx=(x1+x2+1)*.5,cz=(z1+z2+1)*.5;
+                double setback=Math.max(9,Math.max(x2-x1,z2-z1)*.9);
+                var p=server.getPlayerManager().getPlayer(playerId);
+                p.changeGameMode(GameMode.SPECTATOR);
+                p.teleport(world,cx+setback,y+1+setback*.65,cz,90,(float)Math.toDegrees(Math.atan(.65)));
+                job.response().complete(new JsonObject());
+            } catch (Exception ex) { job.response().complete(Bridge.error(ex.toString())); }
+        });
+    }
+
+    static JsonObject frame(MinecraftClient mc,JsonArray actors) {
+        if (actors.size()>8) throw new IllegalArgumentException("Too many replay actors");
+        if (actors.size()!=ghosts.size()) clear(mc);
+        for (int i=0;i<actors.size();i++) {
+            var pose=actors.get(i).getAsJsonObject();
+            if (i>=ghosts.size()) {
+                String label="Replay "+(i+1);
+                Entity actor=pose.get("boat").getAsBoolean() ? new BoatEntity(mc.world,0,0,0) :
+                        new OtherClientPlayerEntity(mc.world,new GameProfile(UUID.nameUUIDFromBytes(label.getBytes(java.nio.charset.StandardCharsets.UTF_8)),label));
+                actor.setId(-100000-i);
+                actor.setNoGravity(true);
+                actor.noClip=true;
+                actor.setCustomName(Text.literal(label));
+                actor.setCustomNameVisible(actors.size()>1);
+                mc.world.addEntity(actor);
+                ghosts.add(actor);
+            }
+            Entity actor=ghosts.get(i);
+            double[] p=Bridge.JSON.fromJson(pose.get("pose"),double[].class);
+            if (p.length!=5 || !java.util.Arrays.stream(p).allMatch(Double::isFinite))
+                throw new IllegalArgumentException("Invalid actor pose");
+            actor.refreshPositionAndAngles(p[0],p[1],p[2],(float)p[3],(float)p[4]);
+            actor.lastRenderX=actor.prevX=p[0]; actor.lastRenderY=actor.prevY=p[1]; actor.lastRenderZ=actor.prevZ=p[2];
+            actor.prevYaw=(float)p[3]; actor.prevPitch=(float)p[4];
+            actor.setHeadYaw((float)p[3]); actor.setBodyYaw((float)p[3]);
+            actor.setSneaking(pose.has("sneak") && pose.get("sneak").getAsBoolean());
+        }
+        var result=new JsonObject();
+        result.addProperty("actors",ghosts.size());
+        return result;
+    }
+
+    static JsonObject capture(MinecraftClient mc,int width,int height) throws java.io.IOException {
+        if (width<16 || width>640 || height<16 || height>360) throw new IllegalArgumentException("Invalid frame size");
+        try (var raw=ScreenshotRecorder.takeScreenshot(mc.getFramebuffer()); var scaled=new NativeImage(width,height,false)) {
+            raw.resizeSubRectTo(0,0,raw.getWidth(),raw.getHeight(),scaled);
+            var result=new JsonObject();
+            result.addProperty("png",Base64.getEncoder().encodeToString(scaled.getBytes()));
+            return result;
+        }
+    }
+}

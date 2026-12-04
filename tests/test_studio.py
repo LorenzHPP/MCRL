@@ -5,7 +5,7 @@ from PIL import Image
 import pytest
 
 from mcrl.studio import scene, selection
-from mcrl.viewer import Viewer, actor_poses, frame_count
+from mcrl.viewer import Viewer, actor_poses, frame_count, parkour_motion
 
 
 def png(size):
@@ -50,3 +50,25 @@ def test_export_rates_preserve_inclusive_clip_length_and_selection_order():
     assert selection({"episodes":[90,92,91]})==(90,92,91)
     with pytest.raises(ValueError,match="einmal"):
         selection({"episodes":[90,90]})
+
+
+def test_parkour_animation_is_interpolated_and_stable_when_seeking():
+    start = dict(pos=[0.,196.,0.],yaw=0,pitch=0,action=0)
+    header = dict(discipline="parkour",start=start)
+    frames = [{**start,"pos":[x,y,0.],"ground":ground,"vel":[0.,dy,0.]}
+              for x,y,ground,dy in [(.2,196.,True,0.),(.4,196.4,False,.34),
+                                     (.6,196.2,False,-.2),(.8,196.,True,0.)]]
+    motion = parkour_motion(start,frames)
+
+    def at(tick):
+        return actor_poses(header,frames,tick,90,motion=motion)[0]["motion"]
+
+    assert at(0)==[0.,0.,0.,0.,0.]
+    assert at(1)[1]>0.
+    takeoff = at(1.5)
+    assert takeoff[2:]==pytest.approx([.5,.34/.42/2,1.5])
+    assert at(2)[0]>at(1)[0]
+    assert at(3)[2:4]==pytest.approx([1.,-.2/.42])
+    assert at(4)[2:4]==[0.,0.]
+    assert at(6)==at(4)
+    assert at(1.5)==takeoff

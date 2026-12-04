@@ -13,20 +13,41 @@ import net.minecraft.client.texture.NativeImageBackedTexture;
 import net.minecraft.client.util.SkinTextures;
 import net.minecraft.client.world.ClientWorld;
 import net.minecraft.entity.Entity;
+import net.minecraft.entity.EntityPose;
 import net.minecraft.entity.decoration.ArmorStandEntity;
 import net.minecraft.network.packet.s2c.play.WorldTimeUpdateS2CPacket;
 import net.minecraft.util.Identifier;
 import net.minecraft.world.GameRules;
 
 /** Cosmetic state for the local spectator client. */
-final class ReplayLook {
+public final class ReplayLook {
     private static final Identifier SKIN = Identifier.of("mcrl", "studio_skin");
     private static SkinTextures skin;
     private static Entity camera;
     private static String shot = "wide";
 
-    static final class Ghost extends OtherClientPlayerEntity {
+    public record Motion(float phase, float stride, float airborne, float lift, float tick) {}
+
+    public static final class Ghost extends OtherClientPlayerEntity {
+        private Motion motion;
+
         Ghost(ClientWorld world, GameProfile profile) { super(world,profile); }
+
+        public Motion replayMotion() { return motion; }
+
+        void replayMotion(Motion next) {
+            motion = next;
+            if (next != null) {
+                setPose(isSneaking() ? EntityPose.CROUCHING : EntityPose.STANDING);
+                prevHeadYaw = headYaw;
+                prevBodyYaw = bodyYaw;
+            }
+        }
+
+        @Override public void tick() {
+            // The archive clock owns the animated ghost's pose, even while playback is paused.
+            if (motion == null) super.tick();
+        }
 
         @Override public SkinTextures getSkinTextures() {
             return skin == null ? super.getSkinTextures() : skin;

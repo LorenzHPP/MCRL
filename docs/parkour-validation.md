@@ -114,6 +114,12 @@ The local-sensor policy completed 8,192 training decisions and 16 optimizer upda
 
 Validation selected the final trained checkpoint. The two validation finishes establish transfer to the shifted final platform in those starts. The harder test route also widens the middle gap. The policy's success rate on that sampled route was zero.
 
+## Replay player animation
+
+The spectator client reconstructs the vanilla gait from horizontal movement and blends the airborne pose from the recorded ground contact and vertical velocity. Sneak input selects the crouched player pose. The animation uses archived time for preview, seeking and MP4 export. Existing v1 episode archives supply all required data.
+
+A synthetic test checked gait interpolation, takeoff, descent, landing, reverse seeking and the final pose of a completed attempt. In the Minecraft 1.21.1 Iris viewer, framebuffer comparisons at the same camera and actor positions showed different poses when episode 124 was running, rising, descending and sneaking. Returning to the start reproduced the same pixels in the player area with shaders disabled.
+
 ## Implementation references
 
 - The existing loopback bridge retains a client/server tick handshake. [CraftGround tick synchronizer](https://github.com/yhs0602/CraftGround/blob/1b3d12c87f0d7e83dad1692724141884b02441b6/minecraft/mc121/src/main/java/com/kyhsgeekcode/minecraftenv/TickSynchronizer.kt)

@@ -41,7 +41,24 @@ def interpolated_pose(left,right,amount):
     ]
 
 
-def actor_poses(header,frames,tick,episode,*,color=0,labels=False):
+def parkour_motion(start,frames):
+    """Rebuild the gait once so a pose depends only on replay time."""
+    phase = stride = 0.
+    motion = [(0.,0.,0.,0.)]
+    previous = start["pos"]
+    for frame in frames:
+        x,_,z = frame["pos"]
+        distance = math.hypot(x-previous[0],z-previous[2])
+        stride += (min(1.,4.*distance)-stride)*.4
+        phase += stride
+        airborne = not frame["ground"]
+        lift = max(-1.,min(1.,frame["vel"][1]/.42)) if airborne else 0.
+        motion.append((phase,stride,float(airborne),lift))
+        previous = frame["pos"]
+    return motion
+
+
+def actor_poses(header,frames,tick,episode,*,color=0,labels=False,motion=None):
     tick = min(tick,len(frames))
     lower = int(tick)
     left = frames[lower-1] if lower else header["start"]
@@ -53,6 +70,9 @@ def actor_poses(header,frames,tick,episode,*,color=0,labels=False):
     style = dict(label=f"#{episode}",color=color)
     actors = [dict(boat=boat,pose=pose,sneak=not boat and bool(left["action"] & 64),
                    show_label=labels and not boat,**style)]
+    if motion is not None:
+        right_index = lower+bool(amount)
+        actors[0]["motion"] = [a+(b-a)*amount for a,b in zip(motion[lower],motion[right_index])] + [tick]
     if boat:
         actors.append(dict(boat=False,pose=interpolated_pose(left["rider"],right["rider"],amount),
                            show_label=labels,**style))
@@ -70,6 +90,8 @@ class Viewer:
     def __init__(self,archive,episodes,port=47186,*,show_start=True):
         self.episodes = list(episodes)
         self.runs = load_runs(archive,self.episodes)
+        self.motion = [parkour_motion(header["start"],frames) if header["discipline"]=="parkour" else None
+                       for header,_,frames in self.runs]
         geometry = self.runs[0][0]["geometry"]
         self.length = max(len(frames) for _,_,frames in self.runs)
         self.client = Client(port)
@@ -89,7 +111,8 @@ class Viewer:
             raise ValueError("Tick outside this replay")
         actors = []
         for color,(episode,(header,_,frames)) in enumerate(zip(self.episodes,self.runs)):
-            actors.extend(actor_poses(header,frames,tick,episode,color=color,labels=len(self.runs)>1))
+            actors.extend(actor_poses(header,frames,tick,episode,color=color,labels=len(self.runs)>1,
+                                      motion=self.motion[color]))
         result = self.client.request("VIEW_FRAME",actors=actors,capture=capture)
         if result["actors"]!=len(actors):
             raise RuntimeError("Ghost count differs from the selected episodes")

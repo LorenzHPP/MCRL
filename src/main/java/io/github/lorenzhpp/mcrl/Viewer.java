@@ -192,6 +192,7 @@ final class Viewer {
             actor.prevYaw=(float)p[3]; actor.prevPitch=(float)p[4];
             actor.setHeadYaw((float)p[3]); actor.setBodyYaw((float)p[3]);
             actor.setSneaking(pose.has("sneak") && pose.get("sneak").getAsBoolean());
+            if (actor instanceof ReplayLook.Ghost ghost) ghost.replayMotion(motion(pose));
         }
         if (!ghosts.isEmpty()) ReplayLook.follow(mc,ghosts.getFirst());
         var result=new JsonObject();
@@ -204,6 +205,16 @@ final class Viewer {
         if (pose.length!=5 || !Arrays.stream(pose).allMatch(Double::isFinite))
             throw new IllegalArgumentException("Invalid actor pose");
         return pose;
+    }
+
+    private static ReplayLook.Motion motion(JsonObject state) {
+        if (!state.has("motion")) return null;
+        float[] motion = Bridge.JSON.fromJson(state.get("motion"),float[].class);
+        if (motion == null || motion.length != 5)
+            throw new IllegalArgumentException("Invalid replay motion");
+        for (float value : motion)
+            if (!Float.isFinite(value)) throw new IllegalArgumentException("Invalid replay motion");
+        return new ReplayLook.Motion(motion[0],motion[1],motion[2],motion[3],motion[4]);
     }
 
     static JsonObject capture(MinecraftClient mc,int width,int height) throws java.io.IOException {

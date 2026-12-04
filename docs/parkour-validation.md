@@ -116,9 +116,11 @@ Validation selected the final trained checkpoint. The two validation finishes es
 
 ## Replay player animation
 
-The spectator client reconstructs the vanilla gait from horizontal movement and blends the airborne pose from the recorded ground contact and vertical velocity. Sneak input selects the crouched player pose. The animation uses archived time for preview, seeking and MP4 export. Existing v1 episode archives supply all required data.
+The spectator client reconstructs the vanilla gait and torso heading from horizontal movement. The head follows the recorded view. The vanilla player model carries the same movement cycle through takeoff and landing. Sneak input selects the crouched player pose. The animation uses archived time for preview, seeking and MP4 export. Existing v1 episode archives supply all required data.
 
-A synthetic test checked gait interpolation, takeoff, descent, landing, reverse seeking and the final pose of a completed attempt. In the Minecraft 1.21.1 Iris viewer, framebuffer comparisons at the same camera and actor positions showed different poses when episode 124 was running, rising, descending and sneaking. Returning to the start reproduced the same pixels in the player area with shaders disabled.
+Synthetic tests check gait interpolation, stationary jumps, reverse seeking, backward travel, the heading wraparound and the final pose of a completed attempt.
+
+In the Minecraft 1.21.1 Iris viewer, replay episode 124 rendered separate head and torso headings on the ground and in the air. In four framebuffer comparisons with shaders disabled, the player region returned to identical pixels after switching back to the same pose. The shaded Studio preview also rendered two simultaneous ghosts at a fractional tick.
 
 ## Implementation references
 

@@ -26,7 +26,7 @@ public final class ReplayLook {
     private static Entity camera;
     private static String shot = "wide";
 
-    public record Motion(float phase, float stride, float airborne, float lift, float tick) {}
+    public record Motion(float phase, float stride, float bodyYaw, float tick) {}
 
     public static final class Ghost extends OtherClientPlayerEntity {
         private Motion motion;
@@ -40,7 +40,8 @@ public final class ReplayLook {
             if (next != null) {
                 setPose(isSneaking() ? EntityPose.CROUCHING : EntityPose.STANDING);
                 prevHeadYaw = headYaw;
-                prevBodyYaw = bodyYaw;
+                setBodyYaw(next.bodyYaw());
+                prevBodyYaw = next.bodyYaw();
             }
         }
 

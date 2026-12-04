@@ -93,7 +93,7 @@ python -m mcrl.studio --archive "$run\training.sqlite3" --viewer-port 47186 --ou
 
 Open [Replay Studio on this computer](http://127.0.0.1:8765). Repeat `--archive` to expose more local archives in the library. Optionally add `--episode 90` to open a specific attempt. Select an attempt, then mark the checkboxes beside compatible attempts to compare up to four ghosts on the same course. Ghosts share the timeline and retain their final pose when their attempt ends. Select a row by its title to return to a single attempt.
 
-The Minecraft preview and MP4 export animate Parkour ghosts using the recorded movement, ground contact, vertical velocity and sneak input. Existing archives work without conversion. The tracking shot makes the player's limbs easiest to see. Playback, seeking and export all evaluate the animation at the requested replay time.
+The Minecraft preview and MP4 export animate Parkour ghosts using the vanilla player gait, recorded movement and sneak input. The torso follows the direction of travel while the head follows the recorded view. Existing archives work without conversion. The tracking shot makes the player's limbs easiest to see. Playback, seeking and export all evaluate the animation at the requested replay time.
 
 Scrub the timeline and set start and end times in seconds. Use **I** and **O** to set the boundaries at the playhead. The local browser remembers edits per replay. MP4 export uses 60 fps by default and offers 30 fps and the original 20 Hz sample rate. The higher frame rates interpolate replay positions and angles between the confirmed game ticks. The selected end tick is included. Export requires FFmpeg.
 

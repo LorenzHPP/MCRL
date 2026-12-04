@@ -209,12 +209,15 @@ final class Viewer {
 
     private static ReplayLook.Motion motion(JsonObject state) {
         if (!state.has("motion")) return null;
-        float[] motion = Bridge.JSON.fromJson(state.get("motion"),float[].class);
-        if (motion == null || motion.length != 5)
-            throw new IllegalArgumentException("Invalid replay motion");
-        for (float value : motion)
-            if (!Float.isFinite(value)) throw new IllegalArgumentException("Invalid replay motion");
-        return new ReplayLook.Motion(motion[0],motion[1],motion[2],motion[3],motion[4]);
+        var motion = state.getAsJsonObject("motion");
+        return new ReplayLook.Motion(motionValue(motion,"phase"),motionValue(motion,"stride"),
+                motionValue(motion,"body_yaw"),motionValue(motion,"tick"));
+    }
+
+    private static float motionValue(JsonObject motion,String key) {
+        float value = motion.get(key).getAsFloat();
+        if (!Float.isFinite(value)) throw new IllegalArgumentException("Invalid replay motion");
+        return value;
     }
 
     static JsonObject capture(MinecraftClient mc,int width,int height) throws java.io.IOException {

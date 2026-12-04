@@ -35,26 +35,39 @@ def frame_count(start,end,fps):
     return math.ceil((end-start+1)*fps/TICKS_PER_SECOND)
 
 
+def angle_delta(start,end):
+    return (end-start+180)%360-180
+
+
 def interpolated_pose(left,right,amount):
     return [a+(b-a)*amount for a,b in zip(left[:3],right[:3])] + [
-        a+((b-a+180)%360-180)*amount for a,b in zip(left[3:5],right[3:5])
+        a+angle_delta(a,b)*amount for a,b in zip(left[3:5],right[3:5])
     ]
 
 
 def parkour_motion(start,frames):
-    """Rebuild the gait once so a pose depends only on replay time."""
+    """Rebuild the 1.21.1 player gait and torso heading from tick positions."""
     phase = stride = 0.
-    motion = [(0.,0.,0.,0.)]
-    previous = start["pos"]
+    body_yaw = start["yaw"]
+    motion = [(phase,stride,body_yaw)]
+    prev_x,_,prev_z = start["pos"]
     for frame in frames:
         x,_,z = frame["pos"]
-        distance = math.hypot(x-previous[0],z-previous[2])
+        dx,dz = x-prev_x,z-prev_z
+        distance = math.hypot(dx,dz)
         stride += (min(1.,4.*distance)-stride)*.4
         phase += stride
-        airborne = not frame["ground"]
-        lift = max(-1.,min(1.,frame["vel"][1]/.42)) if airborne else 0.
-        motion.append((phase,stride,float(airborne),lift))
-        previous = frame["pos"]
+        # LivingEntity follows movement gradually and keeps facing forward when stepping backwards.
+        if distance > .05:
+            movement_yaw = math.degrees(math.atan2(dz,dx))-90.
+            head_yaw = angle_delta(0.,frame["yaw"])
+            if 95.<abs(head_yaw-movement_yaw)<265.:
+                movement_yaw -= 180.
+            body_yaw += .3*angle_delta(body_yaw,movement_yaw)
+        head_offset = angle_delta(body_yaw,frame["yaw"])
+        body_yaw += head_offset-max(-50.,min(50.,head_offset))
+        motion.append((phase,stride,body_yaw))
+        prev_x,prev_z = x,z
     return motion
 
 
@@ -72,7 +85,8 @@ def actor_poses(header,frames,tick,episode,*,color=0,labels=False,motion=None):
                    show_label=labels and not boat,**style)]
     if motion is not None:
         right_index = lower+bool(amount)
-        actors[0]["motion"] = [a+(b-a)*amount for a,b in zip(motion[lower],motion[right_index])] + [tick]
+        phase,stride,body_yaw = (a+(b-a)*amount for a,b in zip(motion[lower],motion[right_index]))
+        actors[0]["motion"] = dict(phase=phase,stride=stride,body_yaw=body_yaw,tick=tick)
     if boat:
         actors.append(dict(boat=False,pose=interpolated_pose(left["rider"],right["rider"],amount),
                            show_label=labels,**style))

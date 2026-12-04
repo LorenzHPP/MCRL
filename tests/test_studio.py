@@ -55,20 +55,31 @@ def test_export_rates_preserve_inclusive_clip_length_and_selection_order():
 def test_parkour_animation_is_interpolated_and_stable_when_seeking():
     start = dict(pos=[0.,196.,0.],yaw=0,pitch=0,action=0)
     header = dict(discipline="parkour",start=start)
-    frames = [{**start,"pos":[x,y,0.],"ground":ground,"vel":[0.,dy,0.]}
-              for x,y,ground,dy in [(.2,196.,True,0.),(.4,196.4,False,.34),
-                                     (.6,196.2,False,-.2),(.8,196.,True,0.)]]
+    frames = [{**start,"pos":[0.,y,z]} for y,z in [(196.4,0.),(196.7,0.),(196.5,.2),(196.,.4)]]
     motion = parkour_motion(start,frames)
 
     def at(tick):
         return actor_poses(header,frames,tick,90,motion=motion)[0]["motion"]
 
-    assert at(0)==[0.,0.,0.,0.,0.]
-    assert at(1)[1]>0.
-    takeoff = at(1.5)
-    assert takeoff[2:]==pytest.approx([.5,.34/.42/2,1.5])
-    assert at(2)[0]>at(1)[0]
-    assert at(3)[2:4]==pytest.approx([1.,-.2/.42])
-    assert at(4)[2:4]==[0.,0.]
+    assert at(0)==dict(phase=0.,stride=0.,body_yaw=0.,tick=0)
+    assert at(1.5)["stride"]==0.
+    moving = at(2.5)
+    assert moving==pytest.approx(dict(phase=.16,stride=.16,body_yaw=0.,tick=2.5))
+    assert at(4)["phase"]>at(3)["phase"]
     assert at(6)==at(4)
-    assert at(1.5)==takeoff
+    assert at(2.5)==moving
+
+
+def test_parkour_torso_heading_tracks_movement_separately_from_view():
+    start = dict(pos=[0.,196.,0.],yaw=0.,pitch=0,action=0)
+    header = dict(discipline="parkour",start=start)
+    frames = [{**start,"pos":[x,196.,z],"yaw":yaw}
+              for x,z,yaw in [(0.,-.2,0.),(0.,-.2,35.),(0.,-.2,75.),(-.2,-.2,90.)]]
+    motion = parkour_motion(start,frames)
+    assert [sample[2] for sample in motion]==pytest.approx([0.,0.,0.,25.,44.5])
+    actor = actor_poses(header,frames,3.5,90,motion=motion)[0]
+    assert actor["motion"]["body_yaw"]==pytest.approx(34.75)
+    assert actor["pose"][3]==pytest.approx(82.5)
+
+    crossing = parkour_motion({**start,"yaw":179.},[{**start,"pos":[.01,196.,-.2],"yaw":-179.}])
+    assert crossing[-1][2]>179.

@@ -97,11 +97,22 @@ Replay Mod 1.21-2.6.28 and Flashback 0.35.2 both captured all 13 exact archived 
 
 The first-person CUDA smoke test consumed four 84 × 84 grayscale frames per observation, checked frame continuity and completed 64 PPO decisions in Minecraft on the RTX 4060. The optimizer changed the CNN weights and a saved checkpoint reloaded with the same deterministic action. This run measures integration and checkpoint fidelity. The longer vision configuration is available for skill training.
 
-## Three-jump course checks
+## Three-jump course and PPO results
 
 The `parkour-jump-chain.json` preset starts on a four-platform course with gaps of one, one and two blocks. The last platform is narrower. The validation variant shifts that platform laterally and the test variant also widens the middle gap. Each pristine start jitters the player's position while retaining the geometry for that variant.
 
 Before PPO started, the geometric reference played two seeds from each variant at two ticks per decision in the local Minecraft client. All six attempts landed on platforms 1, 2 and 3 in order. The training and validation attempts finished in 48 simulation ticks and the test attempts finished in 52. The feasibility archive was recorded independently from the PPO training and evaluation archives.
+
+The local-sensor policy completed 8,192 training decisions and 16 optimizer updates across 161 recorded attempts. The replay audit reconciled all 16,294 ticks with the trainer and verified the checksums. The 1,622,016-byte archive contains 81 attempts with zero valid target landings, 73 with one, six with two and one with all three. Episode 124 landed on the platforms at ticks 30, 54 and 152 and finished in 7.60 simulation seconds. Input playback in a fresh Minecraft process reproduced all 152 ticks with maximum trajectory difference 0.0. The browser studio opened this episode and exported a 459-frame H.264 clip at 60 fps.
+
+| Agent | Validation finishes | Test finishes | Mean successful simulation time (validation / test) |
+|---|---:|---:|---|
+| Random controls | 0/5 | 0/5 | No finishes |
+| Geometric reference | 5/5 | 5/5 | 2.40 s / 2.58 s |
+| Initial PPO | 0/5 | 0/5 | No finishes |
+| Trained PPO | 2/5 | 0/5 | 3.00 s / no finishes |
+
+Validation selected the final trained checkpoint. The two validation finishes establish transfer to the shifted final platform in those starts. The harder test route also widens the middle gap. The policy's success rate on that sampled route was zero.
 
 ## Implementation references
 
